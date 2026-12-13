@@ -3,7 +3,11 @@ import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { BotFullInfo } from 'grammy/types';
 import { verifyInitData } from '../src/api/auth.ts';
-import { extractLinkPreviewImage, isPublicHttpUrl } from '../src/api/linkPreview.ts';
+import {
+  extractLinkPreview,
+  extractLinkPreviewImage,
+  isPublicHttpUrl,
+} from '../src/api/linkPreview.ts';
 import { createRepositories } from '../src/db/client.ts';
 import { handleFetch } from '../src/index.ts';
 import type { AppConfig, Env } from '../src/types.ts';
@@ -1318,5 +1322,99 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
     } finally {
       handle.close();
     }
+  });
+
+  it('extracts and cleans page titles with extractLinkPreview (og:title, twitter:title, JSON-LD, <title>, and fallbacks)', async () => {
+    const previewFetch: typeof fetch = async (input) => {
+      const target = String(input);
+      if (target === 'https://enter.online/aparate/remington-ci5538-cilindrica-black') {
+        return new Response(
+          '<html><head><meta property="og:title" content="Ondulator de păr Remington Ci5538 Cilindrică/ Black | ENTER.ONLINE"><meta property="og:image" content="https://enter.online/img/curler.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target === 'https://audio.example/headphones') {
+        return new Response(
+          '<html><head><meta name="twitter:title" content="Sony WH-1000XM5 - Black"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target === 'https://shop.example/jsonld') {
+        return new Response(
+          '<html><head><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Shop Example"},{"@type":"Product","name":"Mechanical Keyboard - Shop.example"}]}</script><title>Fallback Page Title | Shop.example</title></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target === 'https://blog.example/doc-title') {
+        return new Response(
+          '<html><head><title>Minimalist Desk Lamp &amp; Clock — Blog</title></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target === 'https://blocked.example/item') {
+        return new Response(
+          '<html><head><title>Just a moment...</title></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target === 'https://cdn.example/photo.png') {
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    assert.deepEqual(
+      await extractLinkPreview(
+        'https://enter.online/aparate/remington-ci5538-cilindrica-black',
+        previewFetch,
+      ),
+      {
+        imageUrl: 'https://enter.online/img/curler.jpg',
+        title: 'Ondulator de păr Remington Ci5538 Cilindrică/ Black',
+      },
+    );
+
+    assert.deepEqual(
+      await extractLinkPreview('https://audio.example/headphones', previewFetch),
+      {
+        imageUrl: null,
+        title: 'Sony WH-1000XM5 - Black',
+      },
+    );
+
+    assert.deepEqual(
+      await extractLinkPreview('https://shop.example/jsonld', previewFetch),
+      {
+        imageUrl: null,
+        title: 'Mechanical Keyboard',
+      },
+    );
+
+    assert.deepEqual(
+      await extractLinkPreview('https://blog.example/doc-title', previewFetch),
+      {
+        imageUrl: null,
+        title: 'Minimalist Desk Lamp & Clock',
+      },
+    );
+
+    assert.deepEqual(
+      await extractLinkPreview('https://blocked.example/item', previewFetch),
+      {
+        imageUrl: null,
+        title: null,
+      },
+    );
+
+    assert.deepEqual(
+      await extractLinkPreview('https://cdn.example/photo.png', previewFetch),
+      {
+        imageUrl: 'https://cdn.example/photo.png',
+        title: null,
+      },
+    );
   });
 });

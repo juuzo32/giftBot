@@ -1,9 +1,27 @@
 import type { NewGiftMediaInput } from '../types.ts';
 
+export interface LinkPreviewMetadata {
+  imageUrl: string | null;
+  title: string | null;
+}
+
 export const EXTERNAL_MEDIA_PREFIX = 'ext:';
 
 const PREVIEW_TIMEOUT_MS = 6500;
 const MAX_HTML_BYTES = 262_144;
+const MAX_PREVIEW_TITLE_LENGTH = 200;
+const BOT_CHALLENGE_TITLE_PATTERNS: ReadonlyArray<RegExp> = [
+  /^just a moment\b/i,
+  /\battention required\b/i,
+  /\baccess denied\b/i,
+  /\b403 forbidden\b/i,
+  /\b404 not found\b/i,
+  /^page not found\b/i,
+  /\brobot or human\b/i,
+  /\bverify you are human\b/i,
+  /\bddos-guard\b/i,
+  /\bcloudflare\b/i,
+];
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const FALLBACK_BOT_USER_AGENT =
@@ -136,14 +154,15 @@ function parseTagAttributes(tagContent: string): Map<string, string> {
   return attrs;
 }
 
-function extractJsonLdImagesFromNode(
+function extractJsonLdMetadataFromNode(
   node: unknown,
   productImages: string[],
   otherImages: string[],
+  productNames: string[],
 ): void {
   if (Array.isArray(node)) {
     for (const item of node) {
-      extractJsonLdImagesFromNode(item, productImages, otherImages);
+      extractJsonLdMetadataFromNode(item, productImages, otherImages, productNames);
     }
     return;
   }
@@ -176,18 +195,71 @@ function extractJsonLdImagesFromNode(
   if ('image' in obj) {
     pushImageVal(obj.image);
   }
+  if (isProduct && typeof obj.name === 'string' && obj.name.trim().length > 0) {
+    productNames.push(obj.name.trim());
+  }
   if ('@graph' in obj) {
-    extractJsonLdImagesFromNode(obj['@graph'], productImages, otherImages);
+    extractJsonLdMetadataFromNode(
+      obj['@graph'],
+      productImages,
+      otherImages,
+      productNames,
+    );
   }
 }
 
-function extractCandidateImageUrlsFromHtml(html: string): string[] {
+function normalizeHostToken(value: string): string {
+  return value.toLowerCase().replace(/^www\./, '').replace(/[^a-z0-9]/g, '');
+}
+
+function cleanPreviewTitle(raw: string, hostname: string): string | null {
+  let cleaned = decodeHtmlEntities(raw).replace(/\s+/g, ' ').trim();
+  if (cleaned.length === 0) {
+    return null;
+  }
+  if (BOT_CHALLENGE_TITLE_PATTERNS.some((pattern) => pattern.test(cleaned))) {
+    return null;
+  }
+
+  const suffixMatch = /^(.*?)\s*[|–—-]\s*([^|–—-]+)$/.exec(cleaned);
+  if (suffixMatch !== null) {
+    const prefix = suffixMatch[1].trim();
+    const suffixToken = normalizeHostToken(suffixMatch[2]);
+    const cleanHost = hostname.toLowerCase().replace(/^www\./, '');
+    const hostToken = normalizeHostToken(cleanHost);
+    const firstLabelToken = normalizeHostToken(cleanHost.split('.')[0] ?? '');
+
+    const matchesHost =
+      suffixToken.length >= 2 &&
+      (suffixToken === hostToken ||
+        (firstLabelToken.length >= 2 && suffixToken === firstLabelToken));
+
+    if (matchesHost && prefix.length >= 2) {
+      cleaned = prefix;
+    }
+  }
+
+  if (cleaned.length > MAX_PREVIEW_TITLE_LENGTH) {
+    return `${cleaned.slice(0, MAX_PREVIEW_TITLE_LENGTH - 1)}…`;
+  }
+  return cleaned;
+}
+
+function extractHtmlPreviewCandidates(html: string): {
+  imageUrls: string[];
+  titleCandidates: string[];
+} {
   const ogImages: string[] = [];
   const twitterImages: string[] = [];
   const linkImages: string[] = [];
   const itempropImages: string[] = [];
   const jsonLdProductImages: string[] = [];
   const jsonLdOtherImages: string[] = [];
+
+  const ogTitles: string[] = [];
+  const twitterTitles: string[] = [];
+  const jsonLdProductNames: string[] = [];
+  const docTitles: string[] = [];
 
   const metaRe = /<meta\b([^>]*?)\/?>/gi;
   let metaMatch: RegExpExecArray | null;
@@ -207,6 +279,10 @@ function extractCandidateImageUrlsFromHtml(html: string): string[] {
       twitterImages.push(content);
     } else if (itemprop === 'image') {
       itempropImages.push(content);
+    } else if (key === 'og:title') {
+      ogTitles.push(content);
+    } else if (key === 'twitter:title') {
+      twitterTitles.push(content);
     }
   }
 
@@ -231,20 +307,55 @@ function extractCandidateImageUrlsFromHtml(html: string): string[] {
     }
     try {
       const parsed = JSON.parse(rawJson) as unknown;
-      extractJsonLdImagesFromNode(parsed, jsonLdProductImages, jsonLdOtherImages);
+      extractJsonLdMetadataFromNode(
+        parsed,
+        jsonLdProductImages,
+        jsonLdOtherImages,
+        jsonLdProductNames,
+      );
     } catch {
       // Ignore malformed JSON-LD blocks on third-party sites
     }
   }
 
-  return [
-    ...ogImages,
-    ...twitterImages,
-    ...linkImages,
-    ...itempropImages,
-    ...jsonLdProductImages,
-    ...jsonLdOtherImages,
-  ];
+  const titleRe = /<title\b[^>]*>([\s\S]*?)<\/title>/gi;
+  let titleMatch: RegExpExecArray | null;
+  while ((titleMatch = titleRe.exec(html)) !== null) {
+    const text = titleMatch[1].trim();
+    if (text.length > 0) {
+      docTitles.push(text);
+    }
+  }
+
+  return {
+    imageUrls: [
+      ...ogImages,
+      ...twitterImages,
+      ...linkImages,
+      ...itempropImages,
+      ...jsonLdProductImages,
+      ...jsonLdOtherImages,
+    ],
+    titleCandidates: [
+      ...ogTitles,
+      ...twitterTitles,
+      ...jsonLdProductNames,
+      ...docTitles,
+    ],
+  };
+}
+
+function extractTitleFromCandidates(
+  candidates: ReadonlyArray<string>,
+  hostname: string,
+): string | null {
+  for (const candidate of candidates) {
+    const cleaned = cleanPreviewTitle(candidate, hostname);
+    if (cleaned !== null) {
+      return cleaned;
+    }
+  }
+  return null;
 }
 
 async function readTextCapped(res: Response, maxBytes: number): Promise<string> {
@@ -285,18 +396,19 @@ export function buildExternalMediaInput(imageUrl: string): NewGiftMediaInput {
 }
 
 /**
- * Fetches a public web page and extracts a preview image URL from OpenGraph /
- * Twitter Card / `link[rel=image_src]` metadata (or uses the URL directly if it
- * responds with `image/*`). Returns `null` when no preview image is found or
- * when the remote fetch fails/times out.
+ * Fetches a public web page and extracts a preview image URL and page title from
+ * OpenGraph / Twitter Card / JSON-LD / `<title>` metadata (or returns direct
+ * `image/*` URLs with a `null` title). Returns `{ imageUrl: null, title: null }`
+ * when no preview is found or when the remote fetch fails/times out.
  */
-export async function extractLinkPreviewImage(
+export async function extractLinkPreview(
   rawUrl: string,
   fetchFn: typeof fetch = fetch,
-): Promise<string | null> {
+): Promise<LinkPreviewMetadata> {
+  const empty: LinkPreviewMetadata = { imageUrl: null, title: null };
   const initialUrl = isPublicHttpUrl(rawUrl);
   if (initialUrl === null) {
-    return null;
+    return empty;
   }
 
   const doFetch = async (userAgent: string): Promise<Response> =>
@@ -321,29 +433,29 @@ export async function extractLinkPreviewImage(
     }
   } catch (err) {
     console.warn(`[giftbot] Link preview fetch failed for ${initialUrl.hostname}:`, err);
-    return null;
+    return empty;
   }
 
   if (!res.ok) {
     console.warn(
       `[giftbot] Link preview fetch returned HTTP ${res.status} for ${initialUrl.hostname}`,
     );
-    return null;
+    return empty;
   }
 
   const finalRawUrl = res.url && res.url.length > 0 ? res.url : initialUrl.toString();
   const finalUrl = isPublicHttpUrl(finalRawUrl);
   if (finalUrl === null) {
-    return null;
+    return empty;
   }
 
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (contentType.startsWith('image/')) {
-    return finalUrl.toString();
+    return { imageUrl: finalUrl.toString(), title: null };
   }
 
   if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
-    return null;
+    return empty;
   }
 
   let html: string;
@@ -351,21 +463,34 @@ export async function extractLinkPreviewImage(
     html = await readTextCapped(res, MAX_HTML_BYTES);
   } catch (err) {
     console.warn(`[giftbot] Link preview body read failed for ${finalUrl.hostname}:`, err);
-    return null;
+    return empty;
   }
 
-  const candidates = extractCandidateImageUrlsFromHtml(html);
-  for (const candidate of candidates) {
+  const { imageUrls, titleCandidates } = extractHtmlPreviewCandidates(html);
+  let imageUrl: string | null = null;
+  for (const candidate of imageUrls) {
     try {
       const resolved = new URL(candidate, finalUrl).toString();
       const validated = isPublicHttpUrl(resolved);
       if (validated !== null) {
-        return validated.toString();
+        imageUrl = validated.toString();
+        break;
       }
     } catch {
       // Ignore malformed candidate URL and try next metadata tag
     }
   }
 
-  return null;
+  const title = extractTitleFromCandidates(titleCandidates, finalUrl.hostname);
+  return { imageUrl, title };
+}
+
+/**
+ * Fetches a public web page and extracts only its preview image URL.
+ */
+export async function extractLinkPreviewImage(
+  rawUrl: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<string | null> {
+  return (await extractLinkPreview(rawUrl, fetchFn)).imageUrl;
 }

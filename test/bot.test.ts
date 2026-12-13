@@ -946,14 +946,14 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
     }
   });
 
-  it('extracts og:image preview photos for URL gifts in /add, #gift auto-save, and capture prompt callbacks', async () => {
+  it('extracts og:image preview photos and page titles for URL gifts in /add, #gift auto-save, and capture prompt callbacks', async () => {
     const h = createHarness();
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request) => {
       const target = String(input);
       if (target.includes('preview.example/mug')) {
         return new Response(
-          '<html><head><meta property="og:image" content="https://cdn.preview.example/mug.jpg"></head></html>',
+          '<html><head><meta property="og:title" content="Store Page Mug Title | preview.example"><meta property="og:image" content="https://cdn.preview.example/mug.jpg"></head></html>',
           { status: 200, headers: { 'content-type': 'text/html' } },
         );
       }
@@ -969,11 +969,23 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
           { status: 200, headers: { 'content-type': 'text/html' } },
         );
       }
+      if (target.includes('enter.online/aparate-de-coafat/ondulatoare/remington-ci5538-cilindrica-black')) {
+        return new Response(
+          '<html><head><meta property="og:title" content="Ondulator de păr Remington Ci5538 Cilindrică/ Black | ENTER.ONLINE"><meta property="og:image" content="https://enter.online/cdn/curler.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target.includes('notitle.example/remington-ci5538-cilindrica-black')) {
+        return new Response(
+          '<html><head></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
       return new Response('not found', { status: 404 });
     }) as typeof globalThis.fetch;
 
     try {
-      // 1. /add with URL extracts og:image
+      // 1. /add with explicit title + URL extracts og:image and preserves explicit user title
       await h.sendGroupMessage(ALICE, '/add Ceramic mug https://preview.example/mug 250 MDL');
 
       // 2. #gift auto-save with URL extracts twitter:image
@@ -990,15 +1002,39 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
       assert.match(String(fallbackNotify.payload.text), /A new gift was added by Alice/);
       assert.match(String(fallbackNotify.payload.text), /Cool book/);
 
+      // 4. Bare URL capture extracts page title when available, and falls back to URL slug when absent
+      await h.sendGroupMessage(
+        ALICE,
+        '/add https://enter.online/aparate-de-coafat/ondulatoare/remington-ci5538-cilindrica-black',
+      );
+      await h.sendGroupMessage(
+        ALICE,
+        '/add https://notitle.example/remington-ci5538-cilindrica-black',
+      );
+
       const listed = await h.repos.gifts.listGroupGifts({ pageSize: 10 });
-      assert.equal(listed.total, 3);
+      assert.equal(listed.total, 5);
+
+      const byUrl = new Map(listed.items.map((g) => [g.url, g]));
+      assert.equal(byUrl.get('https://preview.example/mug')?.title, 'Ceramic mug');
+      assert.equal(
+        byUrl.get('https://enter.online/aparate-de-coafat/ondulatoare/remington-ci5538-cilindrica-black')?.title,
+        'Ondulator de păr Remington Ci5538 Cilindrică/ Black',
+      );
+      assert.equal(
+        byUrl.get('https://notitle.example/remington-ci5538-cilindrica-black')?.title,
+        'remington ci5538 cilindrica black (notitle.example)',
+      );
+
       const mediaFileIds = listed.items
         .map((g) => g.media[0]?.file_id)
+        .filter((id): id is string => id !== undefined)
         .sort();
       assert.deepEqual(mediaFileIds, [
         'ext:https://cdn.preview.example/book.webp',
         'ext:https://cdn.preview.example/lamp.png',
         'ext:https://cdn.preview.example/mug.jpg',
+        'ext:https://enter.online/cdn/curler.jpg',
       ]);
     } finally {
       globalThis.fetch = originalFetch;

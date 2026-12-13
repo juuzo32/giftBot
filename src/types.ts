@@ -207,6 +207,7 @@ export interface PendingCaptureSession {
   userId: number;
   sourceMessageId: number;
   title: string;
+  isUrlDerivedTitle?: boolean;
   notes: string | null;
   url: string | null;
   normalizedUrl: string | null;
