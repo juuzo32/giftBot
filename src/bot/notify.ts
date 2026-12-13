@@ -1,4 +1,4 @@
-import type { Api } from 'grammy';
+import { InputFile, type Api } from 'grammy';
 import type { InlineKeyboardMarkup } from 'grammy/types';
 import { EXTERNAL_MEDIA_PREFIX } from '../api/linkPreview.ts';
 import type { AppConfig, AppLanguage, GiftWithMedia, Priority, UserRow } from '../types.ts';
@@ -11,6 +11,30 @@ import {
 
 const MAX_CAPTION_LENGTH = 1024;
 const NOTES_LINE_PREFIX = '\n📝 ';
+const DATA_IMAGE_RE = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/;
+
+function decodeDataImageUrl(
+  rawDataUrl: string,
+): { mime: string; filename: string; bytes: Uint8Array } | null {
+  const match = DATA_IMAGE_RE.exec(rawDataUrl);
+  if (match === null) {
+    return null;
+  }
+  const mime = match[1];
+  const base64 = match[2];
+  let binary: string;
+  try {
+    binary = atob(base64);
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+  return { mime, filename: `gift.${ext}`, bytes };
+}
 
 export interface NotifyGroupGiftAddedParams {
   config: AppConfig;
@@ -231,6 +255,44 @@ async function callTelegramBotApi(
   return { ok: false, error: `HTTP ${res.status}: ${detail}` };
 }
 
+async function callTelegramBotApiMultipartPhoto(
+  botToken: string,
+  groupId: number,
+  bytes: Uint8Array,
+  mime: string,
+  filename: string,
+  caption: string,
+  replyMarkup: InlineKeyboardMarkup,
+  fetchFn: typeof fetch,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const endpoint = `https://api.telegram.org/bot${botToken}/sendPhoto`;
+  const form = new FormData();
+  form.set('chat_id', String(groupId));
+  form.set('photo', new Blob([bytes.slice().buffer], { type: mime }), filename);
+  form.set('caption', caption);
+  form.set('parse_mode', 'HTML');
+  form.set('reply_markup', JSON.stringify(replyMarkup));
+
+  const res = await fetchFn(endpoint, {
+    method: 'POST',
+    body: form,
+  });
+
+  let parsed: { ok?: boolean; description?: string; error_code?: number } | null = null;
+  try {
+    parsed = (await res.json()) as { ok?: boolean; description?: string; error_code?: number };
+  } catch {
+    parsed = null;
+  }
+
+  if (res.ok && parsed?.ok === true) {
+    return { ok: true };
+  }
+
+  const detail = parsed?.description ?? res.statusText ?? `HTTP ${res.status}`;
+  return { ok: false, error: `HTTP ${res.status}: ${detail}` };
+}
+
 /**
  * Posts a spoiler-safe "New gift added" notification to the active couple group
  * with a direct Mini App deep-link button (`?startapp=gift_<id>`).
@@ -251,31 +313,55 @@ export async function notifyGroupGiftAdded(params: NotifyGroupGiftAddedParams): 
 
   if (params.api !== undefined) {
     if (photo !== undefined) {
+      const isDataUrl = photo.file_id.startsWith('data:image/');
       const isExternal = photo.file_id.startsWith(EXTERNAL_MEDIA_PREFIX);
-      const photoRef = isExternal
-        ? photo.file_id.slice(EXTERNAL_MEDIA_PREFIX.length)
-        : photo.file_id;
-      if (isExternal) {
-        try {
+      if (isDataUrl) {
+        const decoded = decodeDataImageUrl(photo.file_id);
+        if (decoded !== null) {
+          try {
+            await params.api.sendPhoto(
+              params.groupId,
+              new InputFile(decoded.bytes, decoded.filename),
+              {
+                caption: html,
+                parse_mode: 'HTML',
+                reply_markup: replyMarkup,
+              },
+            );
+            return;
+          } catch (err) {
+            console.warn(
+              '[giftbot] Telegram sendPhoto failed for uploaded image; falling back to sendMessage:',
+              err,
+            );
+          }
+        }
+      } else {
+        const photoRef = isExternal
+          ? photo.file_id.slice(EXTERNAL_MEDIA_PREFIX.length)
+          : photo.file_id;
+        if (isExternal) {
+          try {
+            await params.api.sendPhoto(params.groupId, photoRef, {
+              caption: html,
+              parse_mode: 'HTML',
+              reply_markup: replyMarkup,
+            });
+            return;
+          } catch (err) {
+            console.warn(
+              '[giftbot] Telegram sendPhoto failed for external preview image; falling back to sendMessage:',
+              err,
+            );
+          }
+        } else {
           await params.api.sendPhoto(params.groupId, photoRef, {
             caption: html,
             parse_mode: 'HTML',
             reply_markup: replyMarkup,
           });
           return;
-        } catch (err) {
-          console.warn(
-            '[giftbot] Telegram sendPhoto failed for external preview image; falling back to sendMessage:',
-            err,
-          );
         }
-      } else {
-        await params.api.sendPhoto(params.groupId, photoRef, {
-          caption: html,
-          parse_mode: 'HTML',
-          reply_markup: replyMarkup,
-        });
-        return;
       }
     }
 
@@ -290,31 +376,54 @@ export async function notifyGroupGiftAdded(params: NotifyGroupGiftAddedParams): 
   const doFetch = params.fetchFn ?? fetch;
 
   if (photo !== undefined) {
+    const isDataUrl = photo.file_id.startsWith('data:image/');
     const isExternal = photo.file_id.startsWith(EXTERNAL_MEDIA_PREFIX);
-    const photoRef = isExternal
-      ? photo.file_id.slice(EXTERNAL_MEDIA_PREFIX.length)
-      : photo.file_id;
-    const photoRes = await callTelegramBotApi(
-      params.config.telegramBotToken,
-      'sendPhoto',
-      {
-        chat_id: params.groupId,
-        photo: photoRef,
-        caption: html,
-        parse_mode: 'HTML',
-        reply_markup: replyMarkup,
-      },
-      doFetch,
-    );
-    if (photoRes.ok) {
-      return;
-    }
-    if (isExternal) {
-      console.warn(
-        `[giftbot] Telegram sendPhoto failed for external preview image (${photoRes.error}); falling back to sendMessage`,
-      );
+    if (isDataUrl) {
+      const decoded = decodeDataImageUrl(photo.file_id);
+      if (decoded !== null) {
+        const photoRes = await callTelegramBotApiMultipartPhoto(
+          params.config.telegramBotToken,
+          params.groupId,
+          decoded.bytes,
+          decoded.mime,
+          decoded.filename,
+          html,
+          replyMarkup,
+          doFetch,
+        );
+        if (photoRes.ok) {
+          return;
+        }
+        console.warn(
+          `[giftbot] Telegram sendPhoto failed for uploaded image (${photoRes.error}); falling back to sendMessage`,
+        );
+      }
     } else {
-      throw new Error(`Telegram sendPhoto failed: ${photoRes.error}`);
+      const photoRef = isExternal
+        ? photo.file_id.slice(EXTERNAL_MEDIA_PREFIX.length)
+        : photo.file_id;
+      const photoRes = await callTelegramBotApi(
+        params.config.telegramBotToken,
+        'sendPhoto',
+        {
+          chat_id: params.groupId,
+          photo: photoRef,
+          caption: html,
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup,
+        },
+        doFetch,
+      );
+      if (photoRes.ok) {
+        return;
+      }
+      if (isExternal) {
+        console.warn(
+          `[giftbot] Telegram sendPhoto failed for external preview image (${photoRes.error}); falling back to sendMessage`,
+        );
+      } else {
+        throw new Error(`Telegram sendPhoto failed: ${photoRes.error}`);
+      }
     }
   }
 

@@ -2,10 +2,12 @@ import type { NewGiftMediaInput } from '../types.ts';
 
 export const EXTERNAL_MEDIA_PREFIX = 'ext:';
 
-const PREVIEW_TIMEOUT_MS = 3500;
+const PREVIEW_TIMEOUT_MS = 6500;
 const MAX_HTML_BYTES = 262_144;
-const PREVIEW_USER_AGENT =
-  'Mozilla/5.0 (compatible; GiftBot/1.0; +https://core.telegram.org/bots/webapps)';
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const FALLBACK_BOT_USER_AGENT =
+  'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
 
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -134,10 +136,58 @@ function parseTagAttributes(tagContent: string): Map<string, string> {
   return attrs;
 }
 
+function extractJsonLdImagesFromNode(
+  node: unknown,
+  productImages: string[],
+  otherImages: string[],
+): void {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      extractJsonLdImagesFromNode(item, productImages, otherImages);
+    }
+    return;
+  }
+  if (typeof node !== 'object' || node === null) {
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  const rawType = obj['@type'];
+  const types = Array.isArray(rawType) ? rawType : [rawType];
+  const isProduct = types.some(
+    (t) => typeof t === 'string' && t.toLowerCase() === 'product',
+  );
+  const target = isProduct ? productImages : otherImages;
+
+  const pushImageVal = (val: unknown): void => {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      target.push(val.trim());
+    } else if (Array.isArray(val)) {
+      for (const entry of val) {
+        pushImageVal(entry);
+      }
+    } else if (typeof val === 'object' && val !== null) {
+      const urlField = (val as Record<string, unknown>).url;
+      if (typeof urlField === 'string' && urlField.trim().length > 0) {
+        target.push(urlField.trim());
+      }
+    }
+  };
+
+  if ('image' in obj) {
+    pushImageVal(obj.image);
+  }
+  if ('@graph' in obj) {
+    extractJsonLdImagesFromNode(obj['@graph'], productImages, otherImages);
+  }
+}
+
 function extractCandidateImageUrlsFromHtml(html: string): string[] {
   const ogImages: string[] = [];
   const twitterImages: string[] = [];
   const linkImages: string[] = [];
+  const itempropImages: string[] = [];
+  const jsonLdProductImages: string[] = [];
+  const jsonLdOtherImages: string[] = [];
 
   const metaRe = /<meta\b([^>]*?)\/?>/gi;
   let metaMatch: RegExpExecArray | null;
@@ -149,11 +199,14 @@ function extractCandidateImageUrlsFromHtml(html: string): string[] {
     }
     const prop = attrs.get('property')?.toLowerCase();
     const name = attrs.get('name')?.toLowerCase();
+    const itemprop = attrs.get('itemprop')?.toLowerCase();
     const key = prop ?? name;
     if (key === 'og:image' || key === 'og:image:secure_url') {
       ogImages.push(content);
     } else if (key === 'twitter:image' || key === 'twitter:image:src') {
       twitterImages.push(content);
+    } else if (itemprop === 'image') {
+      itempropImages.push(content);
     }
   }
 
@@ -168,7 +221,30 @@ function extractCandidateImageUrlsFromHtml(html: string): string[] {
     }
   }
 
-  return [...ogImages, ...twitterImages, ...linkImages];
+  const jsonLdRe =
+    /<script\b[^>]*type\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json'|application\/ld\+json)[^>]*>([\s\S]*?)<\/script>/gi;
+  let jsonLdMatch: RegExpExecArray | null;
+  while ((jsonLdMatch = jsonLdRe.exec(html)) !== null) {
+    const rawJson = jsonLdMatch[1].trim();
+    if (rawJson.length === 0) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(rawJson) as unknown;
+      extractJsonLdImagesFromNode(parsed, jsonLdProductImages, jsonLdOtherImages);
+    } catch {
+      // Ignore malformed JSON-LD blocks on third-party sites
+    }
+  }
+
+  return [
+    ...ogImages,
+    ...twitterImages,
+    ...linkImages,
+    ...itempropImages,
+    ...jsonLdProductImages,
+    ...jsonLdOtherImages,
+  ];
 }
 
 async function readTextCapped(res: Response, maxBytes: number): Promise<string> {
@@ -223,17 +299,26 @@ export async function extractLinkPreviewImage(
     return null;
   }
 
-  let res: Response;
-  try {
-    res = await fetchFn(initialUrl.toString(), {
+  const doFetch = async (userAgent: string): Promise<Response> =>
+    fetchFn(initialUrl.toString(), {
       method: 'GET',
       redirect: 'follow',
       signal: AbortSignal.timeout(PREVIEW_TIMEOUT_MS),
       headers: {
-        'user-agent': PREVIEW_USER_AGENT,
-        accept: 'text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5',
+        'user-agent': userAgent,
+        accept:
+          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'accept-language': 'ro-RO,ro;q=0.9,en-US;q=0.8,en;q=0.7,ru;q=0.6',
       },
     });
+
+  let res: Response;
+  try {
+    res = await doFetch(BROWSER_USER_AGENT);
+    if (res.status === 403 || res.status === 429) {
+      await res.body?.cancel().catch(() => {});
+      res = await doFetch(FALLBACK_BOT_USER_AGENT);
+    }
   } catch (err) {
     console.warn(`[giftbot] Link preview fetch failed for ${initialUrl.hostname}:`, err);
     return null;

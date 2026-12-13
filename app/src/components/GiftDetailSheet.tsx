@@ -28,6 +28,7 @@ import {
 } from '../utils/format.ts';
 import { attachFormValidation } from '../utils/formValidation.ts';
 import { ModalDialog } from './ModalDialog.tsx';
+import { PhotoPicker } from './PhotoPicker.tsx';
 
 export interface GiftDetailSheetProps {
   lang: AppLanguage;
@@ -87,6 +88,8 @@ export function GiftDetailSheet({
   const [editCurrency, setEditCurrency] = useState(defaultCurrency);
   const [editUrl, setEditUrl] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [removedMediaIds, setRemovedMediaIds] = useState<number[]>([]);
+  const [addedPhotos, setAddedPhotos] = useState<string[]>([]);
 
   useEffect(() => {
     if (gift === null) {
@@ -105,6 +108,8 @@ export function GiftDetailSheet({
     setEditCurrency(gift.currency ?? defaultCurrency);
     setEditUrl(gift.url ?? '');
     setEditNotes(gift.notes ?? '');
+    setRemovedMediaIds([]);
+    setAddedPhotos([]);
   }, [gift?.id, gift?.updated_at, gift?.claim?.secret_note, currentUserId, defaultCurrency]);
 
   useEffect(() => {
@@ -178,6 +183,8 @@ export function GiftDetailSheet({
         currency: editPrice.trim().length > 0 ? editCurrency : null,
         url: editUrl.trim().length > 0 ? editUrl.trim() : null,
         notes: editNotes.trim().length > 0 ? editNotes.trim() : null,
+        removeMediaIds: removedMediaIds.length > 0 ? removedMediaIds : undefined,
+        addPhotos: addedPhotos.length > 0 ? addedPhotos : undefined,
       });
       hapticNotification('success');
       setEditing(false);
@@ -675,6 +682,38 @@ export function GiftDetailSheet({
                 onInput={(e) => setEditNotes(e.currentTarget.value)}
               />
             </div>
+
+            <PhotoPicker
+              lang={lang}
+              disabled={busy}
+              items={[
+                ...photos
+                  .filter((m) => !removedMediaIds.includes(m.id))
+                  .map((m) => ({
+                    key: `existing-${m.id}`,
+                    src: m.url,
+                    onRemove: () =>
+                      setRemovedMediaIds((prev) =>
+                        prev.includes(m.id) ? prev : [...prev, m.id],
+                      ),
+                  })),
+                ...addedPhotos.map((src, idx) => ({
+                  key: `added-${idx}`,
+                  src,
+                  onRemove: () =>
+                    setAddedPhotos((prev) => prev.filter((_, i) => i !== idx)),
+                })),
+              ]}
+              onAddDataUrls={(newUrls) => {
+                setErrorMsg(null);
+                const existingCount = photos.filter(
+                  (m) => !removedMediaIds.includes(m.id),
+                ).length;
+                const maxNew = Math.max(0, 5 - existingCount);
+                setAddedPhotos((prev) => [...prev, ...newUrls].slice(0, maxNew));
+              }}
+              onError={(msg) => setErrorMsg(msg)}
+            />
 
             <div className="form-actions">
               <button

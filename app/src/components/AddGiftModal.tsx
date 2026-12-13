@@ -6,6 +6,7 @@ import type { AppLanguage, GiftItem, Priority, UserInfo } from '../types.ts';
 import { getPartnerLabel, getPriorityMeta } from '../utils/format.ts';
 import { attachFormValidation } from '../utils/formValidation.ts';
 import { ModalDialog } from './ModalDialog.tsx';
+import { PhotoPicker } from './PhotoPicker.tsx';
 
 export interface AddGiftModalProps {
   lang: AppLanguage;
@@ -38,6 +39,7 @@ export function AddGiftModal({
   const [currency, setCurrency] = useState(defaultCurrency);
   const [url, setUrl] = useState('');
   const [notes, setNotes] = useState('');
+  const [photos, setPhotos] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -51,6 +53,7 @@ export function AddGiftModal({
       setCurrency(defaultCurrency);
       setUrl('');
       setNotes('');
+      setPhotos([]);
       setSubmitError(null);
     }
   }, [open, defaultCurrency]);
@@ -89,6 +92,7 @@ export function AddGiftModal({
         currency: price.trim().length > 0 ? currency : null,
         url: url.trim().length > 0 ? url.trim() : null,
         notes: notes.trim().length > 0 ? notes.trim() : null,
+        photos: photos.length > 0 ? photos : undefined,
       });
       hapticNotification('success');
       onCreated(created);
@@ -307,6 +311,21 @@ export function AddGiftModal({
             onInput={(e) => setNotes(e.currentTarget.value)}
           />
         </div>
+
+        <PhotoPicker
+          lang={lang}
+          disabled={submitting}
+          items={photos.map((src, idx) => ({
+            key: `new-${idx}`,
+            src,
+            onRemove: () => setPhotos((prev) => prev.filter((_, i) => i !== idx)),
+          }))}
+          onAddDataUrls={(added) => {
+            setSubmitError(null);
+            setPhotos((prev) => [...prev, ...added].slice(0, 5));
+          }}
+          onError={(msg) => setSubmitError(msg)}
+        />
 
         <div className="form-actions">
           <button

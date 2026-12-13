@@ -1183,4 +1183,140 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       handle.close();
     }
   });
+
+  it('supports uploaded photos on POST/PATCH, multipart Telegram sendPhoto, and JSON-LD / 403 retry link previews', async () => {
+    // 1. JSON-LD Product.image & 403 -> facebookexternalhit retry fallback
+    let seenUserAgents: string[] = [];
+    const retryAndJsonLdFetch: typeof fetch = async (input, init) => {
+      const target = String(input);
+      const headers = new Headers(init?.headers);
+      seenUserAgents.push(headers.get('user-agent') ?? '');
+      if (target === 'https://cf-store.example/curler') {
+        if (seenUserAgents.length === 1) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        return new Response(
+          '<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","image":["https://cdn.cf-store.example/curler.jpg"]}</script></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const jsonLdImg = await extractLinkPreviewImage(
+      'https://cf-store.example/curler',
+      retryAndJsonLdFetch,
+    );
+    assert.equal(jsonLdImg, 'https://cdn.cf-store.example/curler.jpg');
+    assert.equal(seenUserAgents.length, 2);
+    assert.match(seenUserAgents[1], /facebookexternalhit/);
+
+    // 2. Uploaded photos on POST /api/gifts, PATCH /api/gifts/:id, GET /api/media/:id, and multipart sendPhoto
+    const handle = createTestDb();
+    try {
+      const env = makeEnv(handle.db);
+      const aliceAuth = buildSignedInitData(ALICE_USER, { chat_type: 'supergroup' });
+      const bobAuth = buildSignedInitData(BOB_USER, { chat_type: 'supergroup' });
+      await callApi(env, '/api/me', bobAuth);
+
+      // Tiny 1x1 PNG data URL
+      const pngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const pngDataUrl = `data:image/png;base64,${pngBase64}`;
+      const pngDataUrl2 = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')}`;
+
+      // Invalid photo payload -> 400
+      const invalidPhotoRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: { title: 'Bad Photo', owner: 'mine', photos: ['not-a-data-url'] },
+      });
+      assert.equal(invalidPhotoRes.status, 400);
+
+      let multipartCallSeen = false;
+      const mockTgFetch: typeof fetch = async (input, init) => {
+        const target = String(input);
+        if (target.endsWith('/sendPhoto') && init?.body instanceof FormData) {
+          multipartCallSeen = true;
+          const photoEntry = init.body.get('photo') as unknown;
+          assert.ok(
+            typeof photoEntry === 'object' &&
+              photoEntry !== null &&
+              'size' in photoEntry &&
+              typeof (photoEntry as { size: unknown }).size === 'number' &&
+              (photoEntry as { size: number }).size > 0,
+          );
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 950 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 951 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      };
+
+      const createRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Secret Scarf',
+          owner: 'partner',
+          visibility: 'secret',
+          photos: [pngDataUrl],
+        },
+        fetchFn: mockTgFetch,
+      });
+      assert.equal(createRes.status, 201);
+      const secretCreated = (await createRes.json()) as {
+        gift: { id: number; media: Array<{ id: number; url: string }> };
+      };
+      assert.equal(secretCreated.gift.media.length, 1);
+      assert.equal(multipartCallSeen, false, 'Secret gifts must never send Telegram notifications');
+
+      // Public gift with uploaded photo sends multipart sendPhoto and serves bytes via /api/media/:id
+      const publicRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: { title: 'Ceramic Vase', owner: 'mine', photos: [pngDataUrl] },
+        fetchFn: mockTgFetch,
+      });
+      assert.equal(publicRes.status, 201);
+      assert.equal(multipartCallSeen, true);
+      const publicGift = (await publicRes.json()) as {
+        gift: { id: number; media: Array<{ id: number; url: string }> };
+      };
+      const mediaId1 = publicGift.gift.media[0].id;
+
+      const mediaBytesRes = await callApi(env, publicGift.gift.media[0].url, null);
+      assert.equal(mediaBytesRes.status, 200);
+      assert.equal(mediaBytesRes.headers.get('content-type'), 'image/png');
+      const servedBytes = Buffer.from(await mediaBytesRes.arrayBuffer());
+      assert.equal(servedBytes.toString('base64'), pngBase64);
+
+      // PATCH adds second photo and removes first photo
+      const patchRes = await callApi(env, `/api/gifts/${publicGift.gift.id}`, aliceAuth, {
+        method: 'PATCH',
+        body: { removeMediaIds: [mediaId1], addPhotos: [pngDataUrl2] },
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = (await patchRes.json()) as {
+        gift: { media: Array<{ id: number; url: string }> };
+      };
+      assert.equal(patched.gift.media.length, 1);
+      assert.notEqual(patched.gift.media[0].id, mediaId1);
+
+      // Partner cannot delete media on Alice's secret gift (returns 404)
+      const bobStealDel = await callApi(
+        env,
+        `/api/gifts/${secretCreated.gift.id}`,
+        bobAuth,
+        {
+          method: 'PATCH',
+          body: { removeMediaIds: [secretCreated.gift.media[0].id] },
+        },
+      );
+      assert.equal(bobStealDel.status, 404);
+    } finally {
+      handle.close();
+    }
+  });
 });

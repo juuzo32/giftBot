@@ -26,6 +26,7 @@ import type {
   GroupSettingsRow,
   ListOwnerFilter,
   ListSortMode,
+  NewGiftMediaInput,
   OwnerType,
   Priority,
   Repositories,
@@ -36,12 +37,17 @@ import type {
 
 const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
+const DATA_IMAGE_RE = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/;
 const MAX_TITLE_LENGTH = 200;
 const MAX_NOTES_LENGTH = 2000;
 const MAX_SECRET_NOTE_LENGTH = 1000;
 const MAX_REACTION_NOTE_LENGTH = 500;
 const MAX_MAJOR_PRICE = 1_000_000_000;
 const MAX_GALLERY_ITEMS = 1000;
+const MAX_UPLOAD_PHOTOS = 5;
+const MAX_UPLOAD_PHOTO_BYTES = 600_000;
+const BROWSER_MEDIA_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const VALID_OWNERS = new Set(['all', 'mine', 'partner', 'shared']);
 const VALID_SORTS = new Set<ListSortMode>(['priority', 'newest', 'price_asc', 'price_desc']);
@@ -279,6 +285,74 @@ function inferMimeType(filePath: string, upstreamType: string | null): string {
   return 'application/octet-stream';
 }
 
+function decodeDataImageUrl(
+  rawDataUrl: string,
+): { mime: string; bytes: Uint8Array } | null {
+  const match = DATA_IMAGE_RE.exec(rawDataUrl);
+  if (match === null) {
+    return null;
+  }
+  const mime = match[1];
+  const base64 = match[2];
+  let binary: string;
+  try {
+    binary = atob(base64);
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return { mime, bytes };
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  const view = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < view.length; i += 1) {
+    hex += view[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+async function parseUploadedPhotos(
+  raw: unknown,
+): Promise<{ ok: true; media: NewGiftMediaInput[] } | { ok: false; error: string }> {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: 'photos must be an array of image data URLs' };
+  }
+  if (raw.length > MAX_UPLOAD_PHOTOS) {
+    return { ok: false, error: `Maximum ${MAX_UPLOAD_PHOTOS} photos allowed` };
+  }
+  const media: NewGiftMediaInput[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      return { ok: false, error: 'Each photo must be a valid image data URL' };
+    }
+    const trimmed = item.trim();
+    const decoded = decodeDataImageUrl(trimmed);
+    if (
+      decoded === null ||
+      decoded.bytes.byteLength === 0 ||
+      decoded.bytes.byteLength > MAX_UPLOAD_PHOTO_BYTES
+    ) {
+      return {
+        ok: false,
+        error: `Each photo must be a JPEG, PNG, or WebP image under ${Math.round(MAX_UPLOAD_PHOTO_BYTES / 1000)} KB`,
+      };
+    }
+    const hash = await sha256Hex(trimmed);
+    media.push({
+      fileId: trimmed,
+      fileUniqueId: `up:${hash.slice(0, 48)}`,
+      mediaType: 'photo',
+    });
+  }
+  return { ok: true, media };
+}
+
 async function handleMediaProxy(
   request: Request,
   url: URL,
@@ -315,6 +389,22 @@ async function handleMediaProxy(
     return errorJson(404, 'Media not found');
   }
 
+  if (media.file_id.startsWith('data:image/')) {
+    const decoded = decodeDataImageUrl(media.file_id);
+    if (decoded === null) {
+      return errorJson(500, 'Corrupted stored image data');
+    }
+    return new Response(request.method === 'HEAD' ? null : decoded.bytes, {
+      status: 200,
+      headers: {
+        'content-type': decoded.mime,
+        'content-length': String(decoded.bytes.byteLength),
+        'cache-control': 'private, max-age=900',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
+
   if (media.file_id.startsWith(EXTERNAL_MEDIA_PREFIX)) {
     const externalRawUrl = media.file_id.slice(EXTERNAL_MEDIA_PREFIX.length);
     const validatedUrl = isPublicHttpUrl(externalRawUrl);
@@ -329,9 +419,8 @@ async function handleMediaProxy(
         redirect: 'follow',
         signal: AbortSignal.timeout(5000),
         headers: {
-          'user-agent':
-            'Mozilla/5.0 (compatible; GiftBot/1.0; +https://core.telegram.org/bots/webapps)',
-          accept: 'image/*,*/*;q=0.5',
+          'user-agent': BROWSER_MEDIA_USER_AGENT,
+          accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
         },
       });
     } catch (err) {
@@ -1025,10 +1114,22 @@ export async function handleApiRequest(
         notes = trimmedNotes.length > 0 ? trimmedNotes : null;
       }
 
-      const previewImageUrl =
-        giftUrl !== null ? await extractLinkPreviewImage(giftUrl, fetchFn) : null;
-      const previewMedia =
-        previewImageUrl !== null ? [buildExternalMediaInput(previewImageUrl)] : undefined;
+      let initialMedia: NewGiftMediaInput[] = [];
+      if (body.photos !== undefined) {
+        const parsedPhotos = await parseUploadedPhotos(body.photos);
+        if (!parsedPhotos.ok) {
+          return errorJson(400, parsedPhotos.error);
+        }
+        initialMedia = parsedPhotos.media;
+      }
+
+      if (initialMedia.length === 0 && giftUrl !== null) {
+        const previewImageUrl = await extractLinkPreviewImage(giftUrl, fetchFn);
+        if (previewImageUrl !== null) {
+          initialMedia = [buildExternalMediaInput(previewImageUrl)];
+        }
+      }
+      const mediaArg = initialMedia.length > 0 ? initialMedia : undefined;
 
       const gift =
         visibility === 'secret'
@@ -1043,7 +1144,7 @@ export async function handleApiRequest(
               currency: priceParsed.currency,
               url: giftUrl,
               normalizedUrl,
-              media: previewMedia,
+              media: mediaArg,
             })
           : (
               await repos.gifts.createGroupGift({
@@ -1057,7 +1158,7 @@ export async function handleApiRequest(
                 currency: priceParsed.currency,
                 url: giftUrl,
                 normalizedUrl,
-                media: previewMedia,
+                media: mediaArg,
               })
             ).gift;
 
@@ -1471,24 +1572,67 @@ export async function handleApiRequest(
         }
       }
 
+      let removeMediaIds: number[] = [];
+      if ('removeMediaIds' in body && body.removeMediaIds !== undefined) {
+        if (!Array.isArray(body.removeMediaIds) || body.removeMediaIds.length > 20) {
+          return errorJson(400, 'removeMediaIds must be an array of at most 20 media IDs');
+        }
+        const validatedIds: number[] = [];
+        for (const rawId of body.removeMediaIds) {
+          if (typeof rawId !== 'number' || !Number.isSafeInteger(rawId) || rawId <= 0) {
+            return errorJson(400, 'Each removeMediaIds entry must be a positive integer');
+          }
+          validatedIds.push(rawId);
+        }
+        removeMediaIds = validatedIds;
+      }
+
+      let addPhotos: NewGiftMediaInput[] = [];
+      if ('addPhotos' in body && body.addPhotos !== undefined) {
+        const parsedPhotos = await parseUploadedPhotos(body.addPhotos);
+        if (!parsedPhotos.ok) {
+          return errorJson(400, parsedPhotos.error);
+        }
+        addPhotos = parsedPhotos.media;
+      }
+
+      const removeSet = new Set(removeMediaIds);
+      const remainingPhotoCount = existing.media.filter(
+        (m) => m.media_type === 'photo' && !removeSet.has(m.id),
+      ).length;
+      if (remainingPhotoCount + addPhotos.length > MAX_UPLOAD_PHOTOS) {
+        return errorJson(400, `Maximum ${MAX_UPLOAD_PHOTOS} photos allowed per gift`);
+      }
+
       let updated = await repos.gifts.updateVisibleGift(requesterId, giftId, patch);
       if (updated === null) {
         return errorJson(404, 'Gift not found');
       }
 
-      const hasPhotoMedia = existing.media.some((m) => m.media_type === 'photo');
-      if (
+      if (removeMediaIds.length > 0) {
+        await repos.gifts.deleteVisibleMedia(requesterId, giftId, removeMediaIds);
+      }
+
+      if (addPhotos.length > 0) {
+        await repos.gifts.attachVisibleMedia(requesterId, giftId, addPhotos);
+      } else if (
         patch.url !== undefined &&
         patch.url !== null &&
         patch.url !== existing.url &&
-        !hasPhotoMedia
+        remainingPhotoCount === 0
       ) {
         const previewImageUrl = await extractLinkPreviewImage(patch.url, fetchFn);
         if (previewImageUrl !== null) {
-          const mediaRows = await repos.gifts.attachVisibleMedia(requesterId, giftId, [
+          await repos.gifts.attachVisibleMedia(requesterId, giftId, [
             buildExternalMediaInput(previewImageUrl),
           ]);
-          updated = { ...updated, media: mediaRows };
+        }
+      }
+
+      if (removeMediaIds.length > 0 || addPhotos.length > 0 || patch.url !== undefined) {
+        const reloaded = await repos.gifts.getVisibleGiftById(requesterId, giftId);
+        if (reloaded !== null) {
+          updated = reloaded;
         }
       }
 

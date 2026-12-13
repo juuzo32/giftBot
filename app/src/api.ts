@@ -103,6 +103,7 @@ export interface CreateGiftPayload {
   currency: string | null;
   url: string | null;
   notes: string | null;
+  photos?: string[];
 }
 
 export function createGift(payload: CreateGiftPayload): Promise<GiftItem> {
@@ -120,6 +121,8 @@ export interface UpdateGiftPayload {
   currency?: string | null;
   url?: string | null;
   notes?: string | null;
+  addPhotos?: string[];
+  removeMediaIds?: number[];
 }
 
 export function updateGift(

@@ -842,6 +842,38 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
     return attachMediaInternal(giftId, media);
   }
 
+  async function deleteVisibleMedia(
+    requesterUserId: number,
+    giftId: number,
+    mediaIds: ReadonlyArray<number>,
+  ): Promise<number> {
+    assertSafeInteger(requesterUserId, 'requesterUserId');
+    assertSafeInteger(giftId, 'giftId');
+    if (mediaIds.length === 0) {
+      return 0;
+    }
+    for (const id of mediaIds) {
+      assertSafeInteger(id, 'mediaId');
+    }
+
+    const placeholders = mediaIds.map(() => '?').join(', ');
+    const result = await db
+      .prepare(
+        `DELETE FROM gift_media
+         WHERE gift_id = ?
+           AND id IN (${placeholders})
+           AND EXISTS (
+             SELECT 1 FROM gifts
+             WHERE id = gift_media.gift_id
+               AND ${VISIBLE_TO_REQUESTER_SQL}
+           )`,
+      )
+      .bind(giftId, ...mediaIds, requesterUserId)
+      .run();
+
+    return result.meta.changes;
+  }
+
   async function getMediaById(mediaId: number): Promise<GiftMediaRow | null> {
     assertSafeInteger(mediaId, 'mediaId');
 
@@ -909,6 +941,7 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
     deleteVisibleGift,
     attachMedia,
     attachVisibleMedia,
+    deleteVisibleMedia,
     getMediaById,
     recordGiftMessage,
     findGiftIdByMessage,

@@ -370,6 +370,11 @@ export interface GiftsRepository {
     giftId: number,
     media: ReadonlyArray<NewGiftMediaInput>,
   ): Promise<GiftMediaRow[]>;
+  deleteVisibleMedia(
+    requesterUserId: number,
+    giftId: number,
+    mediaIds: ReadonlyArray<number>,
+  ): Promise<number>;
   getMediaById(mediaId: number): Promise<GiftMediaRow | null>;
   recordGiftMessage(
     chatId: number,
