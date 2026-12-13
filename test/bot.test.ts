@@ -608,13 +608,14 @@ describe('Onboarding & Mini App launchers', () => {
   it('handles group /app, group /start, DM /app, DM /start pairing & item_<id> deep links, and removes legacy commands', async () => {
     const h = createHarness();
     try {
-      // Group /app posts single-window panel with Direct Link URL + Close, and deletes /app command
+      // Group /app posts single-window panel with only Direct Link URL, and deletes /app command
       const appCmdMsgId = await h.sendGroupMessage(ALICE, '/app');
       assert.ok(
         h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === appCmdMsgId),
       );
       const appCall = getLastCall(h.calls, 'sendMessage');
       const appUrlBtns = extractUrlButtons(appCall.payload.reply_markup);
+      assert.equal(appUrlBtns.length, 1);
       assert.ok(
         appUrlBtns.some(
           (b) =>
@@ -623,7 +624,7 @@ describe('Onboarding & Mini App launchers', () => {
         ),
       );
       const appCbs = extractCallbackDataStrings(appCall.payload.reply_markup);
-      assert.ok(appCbs.includes('ui:close'));
+      assert.deepEqual(appCbs, []);
 
       // Group /start replaces previous panel, deletes /start command, and includes both Mini App + Start DM buttons
       h.clearCalls();
@@ -730,21 +731,38 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
         getLastCall(h.calls, 'answerCallbackQuery').payload.text,
         '✅ Saved to My List!',
       );
-      assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 0);
 
       const listed = await h.repos.gifts.listGroupGifts();
       assert.equal(listed.total, 1);
       assert.equal(listed.items[0].normalized_url, 'https://shop.example/kettle');
       assert.equal(listed.items[0].price_minor, 89000);
 
-      // Dismiss deletes prompt without saving
+      // Group notification sent with "A new gift was added by Alice" and "Open the Gift" button
+      const notifyCalls = h.calls.filter((c) => c.method === 'sendMessage');
+      assert.equal(notifyCalls.length, 1);
+      assert.equal(notifyCalls[0].payload.chat_id, GROUP_ID);
+      assert.match(String(notifyCalls[0].payload.text), /A new gift was added by Alice/);
+      assert.match(String(notifyCalls[0].payload.text), /Look at this kettle/);
+      assert.match(String(notifyCalls[0].payload.text), /890 MDL/);
+      assert.match(String(notifyCalls[0].payload.text), /shop\.example/);
+      const notifyBtns = extractUrlButtons(notifyCalls[0].payload.reply_markup);
+      assert.deepEqual(notifyBtns, [
+        {
+          text: '🎁 Open the Gift',
+          url: `https://t.me/${BOT_USERNAME}/${MINI_APP_SHORT_NAME}?startapp=gift_${listed.items[0].id}`,
+        },
+      ]);
+
+      // Dismiss deletes prompt without saving or notifying
       h.clearCalls();
       const urlMsgId2 = await h.sendGroupMessage(BOB, 'Article https://news.example/story');
+      const promptMsg2Id = 5002;
       h.clearCalls();
-      await h.tapCallback(BOB, GROUP_ID, 'supergroup', 5001, `cp:x:${urlMsgId2}`);
+      await h.tapCallback(BOB, GROUP_ID, 'supergroup', promptMsg2Id, `cp:x:${urlMsgId2}`);
       assert.ok(
-        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === 5001),
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === promptMsg2Id),
       );
+      assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 0);
       assert.equal((await h.repos.gifts.listGroupGifts()).total, 1);
     } finally {
       h.close();
@@ -754,12 +772,11 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
   it('supports /add (group 🎉 reaction, reaction fallback, DM web_app confirm, reply-to, and caption)', async () => {
     const h = createHarness();
     try {
-      // Group /add saves gift and reacts 🎉 (no chat card)
+      // Group /add saves gift, reacts 🎉, and posts group notification with Open the Gift button
       const addMsgId = await h.sendGroupMessage(
         ALICE,
         '/add Espresso tamper https://coffee.example/tamper?utm_medium=social 450 MDL',
       );
-      assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 0);
       const reaction = getLastCall(h.calls, 'setMessageReaction');
       assert.equal(reaction.payload.message_id, addMsgId);
       assert.deepEqual(reaction.payload.reaction, [{ type: 'emoji', emoji: '🎉' }]);
@@ -769,7 +786,21 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
       assert.equal(gifts.items[0].normalized_url, 'https://coffee.example/tamper');
       assert.equal(gifts.items[0].price_minor, 45000);
 
-      // Reply-to-message /add with reaction failure falls back to ephemeral confirmation
+      const addNotifyCalls = h.calls.filter((c) => c.method === 'sendMessage');
+      assert.equal(addNotifyCalls.length, 1);
+      assert.equal(addNotifyCalls[0].payload.chat_id, GROUP_ID);
+      assert.match(String(addNotifyCalls[0].payload.text), /A new gift was added by Alice/);
+      assert.match(String(addNotifyCalls[0].payload.text), /Espresso tamper/);
+      assert.match(String(addNotifyCalls[0].payload.text), /450 MDL/);
+      assert.match(String(addNotifyCalls[0].payload.text), /coffee\.example/);
+      assert.deepEqual(extractUrlButtons(addNotifyCalls[0].payload.reply_markup), [
+        {
+          text: '🎁 Open the Gift',
+          url: `https://t.me/${BOT_USERNAME}/${MINI_APP_SHORT_NAME}?startapp=gift_${gifts.items[0].id}`,
+        },
+      ]);
+
+      // Reply-to-message /add with reaction failure falls back to ephemeral confirmation + group notification
       h.clearCalls();
       h.failNextMethod('setMessageReaction', 400, 'Bad Request: REACTION_INVALID');
       await h.sendGroupMessage(BOB, '/add', {
@@ -779,20 +810,34 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
           text: 'Ceramic vase https://home.example/vase 320 MDL',
         },
       });
-      const fallbackMsg = getLastCall(h.calls, 'sendMessage');
-      assert.match(String(fallbackMsg.payload.text), /Ceramic vase/);
+      const fallbackSends = h.calls.filter((c) => c.method === 'sendMessage');
+      assert.equal(fallbackSends.length, 2);
+      assert.match(String(fallbackSends[0].payload.text), /✅ Saved:.*Ceramic vase/);
+      assert.match(String(fallbackSends[1].payload.text), /A new gift was added by Bob/);
+      assert.match(String(fallbackSends[1].payload.text), /Ceramic vase/);
       const ephCount = h.handle.sqlite
         .prepare('SELECT COUNT(*) as c FROM ephemeral_messages')
         .get() as { c: number };
       assert.equal(ephCount.c, 1);
 
-      // Private DM /add confirms with Mini App web_app deep link
+      // Private DM /add confirms with Mini App web_app deep link and notifies active group
       h.clearCalls();
       await h.sendDmMessage(ALICE, '/add Perfume 1200 MDL');
-      const dmConfirm = getLastCall(h.calls, 'sendMessage');
+      const dmConfirm = h.calls.find(
+        (c) => c.method === 'sendMessage' && c.payload.chat_id === PARTNER_A_ID,
+      );
+      assert.ok(dmConfirm);
       assert.match(String(dmConfirm.payload.text), /Perfume/);
       const webAppBtns = extractWebAppButtons(dmConfirm.payload.reply_markup);
       assert.match(webAppBtns[0]?.web_app.url ?? '', /\?gift=\d+$/);
+
+      const groupNotifyFromDm = h.calls.find(
+        (c) => c.method === 'sendMessage' && c.payload.chat_id === GROUP_ID,
+      );
+      assert.ok(groupNotifyFromDm);
+      assert.match(String(groupNotifyFromDm.payload.text), /A new gift was added by Alice/);
+      assert.match(String(groupNotifyFromDm.payload.text), /Perfume/);
+      assert.match(String(groupNotifyFromDm.payload.text), /1200 MDL/);
     } finally {
       h.close();
     }
@@ -813,13 +858,30 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
       });
       assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 1);
 
+      h.clearCalls();
       await h.tapCallback(ALICE, GROUP_ID, 'supergroup', 5000, `cp:s:${firstPhotoMsgId}`);
       const gifts = await h.repos.gifts.listGroupGifts();
       assert.equal(gifts.total, 1);
       assert.equal(gifts.items[0].owner_type, 'shared');
       assert.equal(gifts.items[0].media.length, 2);
 
-      // Late sibling photo coalesces silently into the saved gift
+      // Photo gift sends sendPhoto notification (not sendMessage)
+      const photoNotify = getLastCall(h.calls, 'sendPhoto');
+      assert.equal(photoNotify.payload.chat_id, GROUP_ID);
+      assert.equal(photoNotify.payload.photo, 'file_large_album_p_1');
+      assert.match(String(photoNotify.payload.caption), /A new gift was added by Alice/);
+      assert.match(String(photoNotify.payload.caption), /Wool scarf/);
+      assert.match(String(photoNotify.payload.caption), /💑 Shared/);
+      assert.match(String(photoNotify.payload.caption), /600 MDL/);
+      assert.deepEqual(extractUrlButtons(photoNotify.payload.reply_markup), [
+        {
+          text: '🎁 Open the Gift',
+          url: `https://t.me/${BOT_USERNAME}/${MINI_APP_SHORT_NAME}?startapp=gift_${gifts.items[0].id}`,
+        },
+      ]);
+      assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 0);
+
+      // Late sibling photo coalesces silently into the saved gift without duplicate notification
       h.clearCalls();
       await h.sendGroupPhoto(ALICE, 'album_p_3', {
         mediaGroupId: 'mg_prompt_1',
@@ -848,14 +910,18 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
 
       // Expired prompt swept lazily on next group update
       await h.sendGroupMessage(ALICE, 'Check https://shop.example/item-2');
+      const pendingPromptRow = h.handle.sqlite
+        .prepare('SELECT message_id FROM ephemeral_messages ORDER BY message_id DESC LIMIT 1')
+        .get() as { message_id: number };
+      const prompt2MsgId = pendingPromptRow.message_id;
       h.handle.sqlite
         .prepare("UPDATE ephemeral_messages SET delete_after = datetime('now', '-5 minutes') WHERE message_id = ?")
-        .run(5001);
+        .run(prompt2MsgId);
 
       h.clearCalls();
       await h.sendGroupMessage(BOB, 'Just chatting');
       assert.ok(
-        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === 5001),
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === prompt2MsgId),
       );
 
       // Cron sweeps expired rows
@@ -913,9 +979,16 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
       // 2. #gift auto-save with URL extracts twitter:image
       await h.sendGroupMessage(ALICE, 'Desk lamp https://preview.example/lamp #gift');
 
-      // 3. Prompt callback cp:u: with URL extracts og:image
+      // 3. Prompt callback cp:u: with URL extracts og:image and falls back to sendMessage when ext sendPhoto fails
       const promptSrcId = await h.sendGroupMessage(ALICE, 'Cool book https://preview.example/book');
+      h.clearCalls();
+      h.failNextMethod('sendPhoto', 400, 'Bad Request: wrong file identifier/HTTP URL specified');
       await h.tapCallback(ALICE, GROUP_ID, 'supergroup', 5000, `cp:u:${promptSrcId}`);
+      const failedPhotoAttempt = getLastCall(h.calls, 'sendPhoto');
+      assert.equal(failedPhotoAttempt.payload.photo, 'https://cdn.preview.example/book.webp');
+      const fallbackNotify = getLastCall(h.calls, 'sendMessage');
+      assert.match(String(fallbackNotify.payload.text), /A new gift was added by Alice/);
+      assert.match(String(fallbackNotify.payload.text), /Cool book/);
 
       const listed = await h.repos.gifts.listGroupGifts({ pageSize: 10 });
       assert.equal(listed.total, 3);
@@ -939,11 +1012,13 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
 // ---------------------------------------------------------------------------
 
 describe('Static spoiler isolation audit', () => {
-  it('confirms 0 references to gift_claims or repos.claims in gifts.ts, capture.ts, and onboarding.ts', () => {
+  it('confirms 0 references to gift_claims or repos.claims in gifts.ts, capture.ts, onboarding.ts, notify.ts, and i18n.ts', () => {
     const restrictedFiles = [
       new URL('../src/db/gifts.ts', import.meta.url),
       new URL('../src/bot/handlers/capture.ts', import.meta.url),
       new URL('../src/bot/handlers/onboarding.ts', import.meta.url),
+      new URL('../src/bot/notify.ts', import.meta.url),
+      new URL('../src/bot/i18n.ts', import.meta.url),
     ];
 
     for (const fileUrl of restrictedFiles) {

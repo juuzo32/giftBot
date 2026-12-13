@@ -198,6 +198,39 @@ describe('SettingsRepository', () => {
       handle.close();
     }
   });
+
+  it('updateUserPrefs updates prefs_json, preserves it across upsertUser, and fails loudly for missing users', async () => {
+    const handle = createTestDb();
+    try {
+      const repos = await setupCouple(handle);
+
+      const updated = await repos.settings.updateUserPrefs(
+        PARTNER_A,
+        JSON.stringify({ language: 'ro', theme: 'dark' }),
+      );
+      assert.equal(updated.user_id, PARTNER_A);
+      assert.deepEqual(JSON.parse(updated.prefs_json), { language: 'ro', theme: 'dark' });
+
+      // Subsequent upsertUser must preserve prefs_json
+      const afterUpsert = await repos.settings.upsertUser({
+        userId: PARTNER_A,
+        displayName: 'Alice Renamed',
+      });
+      assert.deepEqual(JSON.parse(afterUpsert.prefs_json), { language: 'ro', theme: 'dark' });
+
+      // Partner B remains unaffected
+      const partnerB = await repos.settings.getUserById(PARTNER_B);
+      assert.equal(partnerB?.prefs_json, '{}');
+
+      // Missing user fails loudly
+      await assert.rejects(
+        () => repos.settings.updateUserPrefs(999999, JSON.stringify({ language: 'ru' })),
+        /does not exist/,
+      );
+    } finally {
+      handle.close();
+    }
+  });
 });
 
 describe('SessionsRepository', () => {

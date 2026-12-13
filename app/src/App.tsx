@@ -11,8 +11,10 @@ import { FilterBar } from './components/FilterBar.tsx';
 import { GiftCard } from './components/GiftCard.tsx';
 import { GiftDetailSheet } from './components/GiftDetailSheet.tsx';
 import { SettingsDrawer } from './components/SettingsDrawer.tsx';
-import { initTelegramWebApp, syncBackButton } from './telegram.ts';
+import { t } from './i18n.ts';
+import { getStartParam, initTelegramWebApp, syncBackButton } from './telegram.ts';
 import type {
+  AppLanguage,
   AppSettings,
   GiftItem,
   MeResponse,
@@ -20,6 +22,7 @@ import type {
   Priority,
   SortMode,
 } from './types.ts';
+import { parseDeepLinkedGiftId } from './utils/format.ts';
 
 type ActiveTab = 'gallery' | 'claimed';
 
@@ -49,6 +52,12 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const lang: AppLanguage = me?.settings.language ?? 'en';
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -85,10 +94,10 @@ export function App() {
           setActiveTab('claimed');
         }
 
-        const giftParam = params.get('gift');
-        if (giftParam !== null && /^[1-9]\d*$/.test(giftParam)) {
+        const deepGiftId = parseDeepLinkedGiftId(window.location.search, getStartParam());
+        if (deepGiftId !== null) {
           try {
-            const deepGift = await fetchGiftById(Number(giftParam));
+            const deepGift = await fetchGiftById(deepGiftId);
             if (!cancelled) {
               setSelectedGift(deepGift);
             }
@@ -101,7 +110,7 @@ export function App() {
           setBootError(
             err instanceof Error
               ? err.message
-              : 'Unable to authenticate with Telegram Mini App.',
+              : t('en', 'app.authFallbackError'),
           );
         }
       } finally {
@@ -130,11 +139,11 @@ export function App() {
       });
       setGifts(res.items);
     } catch (err) {
-      setGiftsError(err instanceof Error ? err.message : 'Failed to load gifts');
+      setGiftsError(err instanceof Error ? err.message : t(lang, 'gallery.loadError'));
     } finally {
       setGiftsLoading(false);
     }
-  }, [me, owner, priority, debouncedSearch, sort]);
+  }, [me, lang, owner, priority, debouncedSearch, sort]);
 
   const loadClaimed = useCallback(async () => {
     if (me === null) return;
@@ -143,11 +152,11 @@ export function App() {
       const res = await fetchClaimedGifts();
       setClaimedItems(res.items);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load claimed gifts');
+      showToast(err instanceof Error ? err.message : t(lang, 'gallery.claimedLoadError'));
     } finally {
       setClaimedLoading(false);
     }
-  }, [me, showToast]);
+  }, [me, lang, showToast]);
 
   useEffect(() => {
     void loadGallery();
@@ -183,7 +192,7 @@ export function App() {
   };
 
   const handleGiftCreated = (created: GiftItem) => {
-    showToast(`Saved "${created.title}"`);
+    showToast(t(lang, 'toast.giftSaved', { title: created.title }));
     void loadGallery();
   };
 
@@ -196,7 +205,7 @@ export function App() {
       <main className="app-shell app-shell--center">
         <div className="empty-state">
           <div className="spinner" aria-hidden="true" />
-          <p>Loading Gift Gallery...</p>
+          <p>{t(lang, 'app.loading')}</p>
         </div>
       </main>
     );
@@ -209,8 +218,8 @@ export function App() {
           <div className="empty-state__icon" aria-hidden="true">
             🔒
           </div>
-          <h1>Open in Telegram</h1>
-          <p>{bootError ?? 'This Mini App must be opened from your Telegram Gift Bot.'}</p>
+          <h1>{t(lang, 'app.openInTelegram')}</h1>
+          <p>{bootError ?? t(lang, 'app.openInTelegramDesc')}</p>
         </div>
       </main>
     );
@@ -220,7 +229,7 @@ export function App() {
     <div className="app-shell has-bottom-nav">
       <header className="app-header">
         <div className="app-header__title-wrap">
-          <h1 className="app-header__title">🎁 Gift Gallery</h1>
+          <h1 className="app-header__title">🎁 {t(lang, 'app.title')}</h1>
         </div>
         <div className="app-header__actions">
           <button
@@ -228,12 +237,12 @@ export function App() {
             className="btn btn--primary btn--sm"
             onClick={() => setAddOpen(true)}
           >
-            + Add Gift
+            {t(lang, 'app.addGift')}
           </button>
           <button
             type="button"
             className="icon-btn"
-            aria-label="Settings"
+            aria-label={t(lang, 'app.settings')}
             onClick={() => setSettingsOpen(true)}
           >
             ⚙️
@@ -245,6 +254,7 @@ export function App() {
         {activeTab === 'gallery' ? (
           <>
             <FilterBar
+              lang={lang}
               owner={owner}
               priority={priority}
               sort={sort}
@@ -264,15 +274,15 @@ export function App() {
             )}
 
             {giftsLoading && gifts.length === 0 ? (
-              <div className="empty-state">Loading gifts...</div>
+              <div className="empty-state">{t(lang, 'gallery.loading')}</div>
             ) : gifts.length === 0 ? (
               <div className="empty-state">
                 <div className="empty-state__icon" aria-hidden="true">
                   ✨
                 </div>
-                <h2>No gifts here yet</h2>
+                <h2>{t(lang, 'gallery.emptyTitle')}</h2>
                 <p>
-                  Tap <strong>+ Add Gift</strong> or drop a link or photo in your couple group chat.
+                  {t(lang, 'gallery.emptyHint', { action: t(lang, 'app.addGift') })}
                 </p>
               </div>
             ) : (
@@ -280,6 +290,7 @@ export function App() {
                 {gifts.map((gift) => (
                   <GiftCard
                     key={gift.id}
+                    lang={lang}
                     gift={gift}
                     currentUserId={me.user.user_id}
                     users={me.users}
@@ -293,6 +304,7 @@ export function App() {
           </>
         ) : (
           <ClaimedTab
+            lang={lang}
             items={claimedItems}
             loading={claimedLoading}
             currentUserId={me.user.user_id}
@@ -304,14 +316,14 @@ export function App() {
         )}
       </main>
 
-      <nav className="bottom-nav" aria-label="Primary tabs">
+      <nav className="bottom-nav" aria-label={t(lang, 'app.primaryTabs')}>
         <button
           type="button"
           className={`bottom-nav__btn${activeTab === 'gallery' ? ' is-active' : ''}`}
           onClick={() => setActiveTab('gallery')}
         >
           <span aria-hidden="true">🎁</span>
-          <span>Gallery</span>
+          <span>{t(lang, 'app.tabGallery')}</span>
         </button>
         <button
           type="button"
@@ -319,11 +331,12 @@ export function App() {
           onClick={() => setActiveTab('claimed')}
         >
           <span aria-hidden="true">🛍️</span>
-          <span>My Claims ({claimedItems.length})</span>
+          <span>{t(lang, 'app.tabMyClaims', { count: claimedItems.length })}</span>
         </button>
       </nav>
 
       <AddGiftModal
+        lang={lang}
         open={addOpen}
         onClose={() => setAddOpen(false)}
         defaultCurrency={me.settings.default_currency}
@@ -333,6 +346,7 @@ export function App() {
       />
 
       <GiftDetailSheet
+        lang={lang}
         gift={selectedGift}
         onClose={() => setSelectedGift(null)}
         currentUserId={me.user.user_id}
@@ -347,6 +361,7 @@ export function App() {
       />
 
       <SettingsDrawer
+        lang={lang}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         settings={me.settings}

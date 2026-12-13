@@ -13,6 +13,7 @@ interface TelegramHapticFeedback {
 
 interface TelegramWebAppInstance {
   initData?: string;
+  initDataUnsafe?: { start_param?: string };
   colorScheme?: 'light' | 'dark';
   ready: () => void;
   expand: () => void;
@@ -52,6 +53,11 @@ export function initTelegramWebApp(): void {
 export function getInitData(): string {
   const wa = getWebApp();
   return wa?.initData ?? '';
+}
+
+export function getStartParam(): string | null {
+  const raw = getWebApp()?.initDataUnsafe?.start_param?.trim();
+  return raw ? raw : null;
 }
 
 export function hapticSelection(): void {

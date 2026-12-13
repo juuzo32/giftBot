@@ -1,4 +1,5 @@
-import type { GiftItem, UserInfo } from '../types.ts';
+import { t } from '../i18n.ts';
+import type { AppLanguage, GiftItem, UserInfo } from '../types.ts';
 import {
   formatPrice,
   getPartnerLabel,
@@ -7,6 +8,7 @@ import {
 } from '../utils/format.ts';
 
 export interface GiftCardProps {
+  lang: AppLanguage;
   gift: GiftItem;
   currentUserId: number;
   users: UserInfo[];
@@ -16,6 +18,7 @@ export interface GiftCardProps {
 }
 
 export function GiftCard({
+  lang,
   gift,
   currentUserId,
   users,
@@ -23,9 +26,9 @@ export function GiftCard({
   defaultCurrency,
   onOpen,
 }: GiftCardProps) {
-  const prio = getPriorityMeta(gift.priority);
-  const priceText = formatPrice(gift.price_minor, gift.currency, defaultCurrency);
-  const ownerText = resolveOwnerLabel(gift, currentUserId, users, partnerLabels);
+  const prio = getPriorityMeta(gift.priority, lang);
+  const priceText = formatPrice(gift.price_minor, gift.currency, defaultCurrency, lang);
+  const ownerText = resolveOwnerLabel(gift, currentUserId, users, partnerLabels, lang);
   const primaryPhoto = gift.media.find((m) => m.media_type === 'photo') ?? gift.media[0] ?? null;
 
   const secretPartner =
@@ -34,14 +37,20 @@ export function GiftCard({
       : users.find((u) => u.user_id !== currentUserId);
   const secretPartnerName = secretPartner
     ? getPartnerLabel(secretPartner, partnerLabels)
-    : 'Partner';
+    : t(lang, 'common.partner');
 
   let claimBadge: string | null = null;
   if (gift.canClaim && gift.claim) {
     if (gift.claim.claimed_by_user_id === currentUserId) {
-      claimBadge = gift.claim.state === 'purchased' ? '🛍️ Bought' : '👀 Claimed';
+      claimBadge =
+        gift.claim.state === 'purchased'
+          ? `🛍️ ${t(lang, 'gift.bought')}`
+          : `👀 ${t(lang, 'gift.claimed')}`;
     } else {
-      claimBadge = gift.claim.state === 'purchased' ? '🔒 Bought' : '🔒 Claimed';
+      claimBadge =
+        gift.claim.state === 'purchased'
+          ? `🔒 ${t(lang, 'gift.bought')}`
+          : `🔒 ${t(lang, 'gift.claimed')}`;
     }
   }
 
@@ -74,7 +83,10 @@ export function GiftCard({
           {prio.emoji}
         </span>
         {gift.media.length > 1 && (
-          <span className="gift-card__count" aria-label={`${gift.media.length} photos`}>
+          <span
+            className="gift-card__count"
+            aria-label={t(lang, 'gift.photosCount', { count: gift.media.length })}
+          >
             📷 {gift.media.length}
           </span>
         )}
@@ -90,7 +102,7 @@ export function GiftCard({
         </div>
         {gift.visibility === 'secret' && (
           <span className="gift-card__secret-badge">
-            🤫 Hidden from {secretPartnerName}
+            🤫 {t(lang, 'gift.hiddenFrom', { name: secretPartnerName })}
           </span>
         )}
       </div>

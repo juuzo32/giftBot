@@ -444,6 +444,16 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       // Bootstrap Bob too
       await callApi(env, '/api/me', bobGroupAuth);
 
+      const mockNoopFetch: typeof fetch = async (input) => {
+        if (String(input).startsWith('https://api.telegram.org/')) {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      };
+
       // Create gift via POST /api/gifts
       const createRes = await callApi(env, '/api/gifts', aliceDmAuth, {
         method: 'POST',
@@ -456,6 +466,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
           url: 'https://tea.example/whisk?utm_source=ig',
           notes: 'Bamboo handle',
         },
+        fetchFn: mockNoopFetch,
       });
       assert.equal(createRes.status, 201);
       const created = (await createRes.json()) as {
@@ -473,6 +484,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
           priority: 4,
           price: 200,
         },
+        fetchFn: mockNoopFetch,
       });
 
       // Filter by budget=500_1500 & search query
@@ -839,6 +851,334 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       assert.ok(ssrfItem);
       const ssrfRes = await callApi(env, ssrfItem.url, null, { fetchFn: mockPreviewFetch });
       assert.equal(ssrfRes.status, 403);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('notifies the group on POST /api/gifts for group gifts (with photo, fallback, custom labels) and sends ZERO messages for secret gifts', async () => {
+    const handle = createTestDb();
+    try {
+      const env = makeEnv(handle.db);
+      const aliceAuth = buildSignedInitData(ALICE_USER, { chat_type: 'supergroup' });
+      const bobAuth = buildSignedInitData(BOB_USER, { chat_type: 'supergroup' });
+
+      // Bootstrap both users and set custom partner labels
+      await callApi(env, '/api/me', aliceAuth);
+      await callApi(env, '/api/me', bobAuth);
+      await callApi(env, '/api/settings', aliceAuth, {
+        method: 'PATCH',
+        body: {
+          partner_labels: {
+            [String(PARTNER_A_ID)]: 'Ally',
+            [String(PARTNER_B_ID)]: 'Bobby',
+          },
+        },
+      });
+
+      interface TelegramCall {
+        method: string;
+        body: Record<string, unknown>;
+      }
+      const tgCalls: TelegramCall[] = [];
+      let failNextSendPhoto = false;
+      let throwNextSendMessage = false;
+
+      const mockFetch: typeof fetch = async (input, init) => {
+        const target = String(input);
+        if (target === 'https://shop.example/watch') {
+          return new Response(
+            '<html><head><meta property="og:image" content="https://cdn.shop.example/watch.jpg"></head></html>',
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        if (target === 'https://shop.example/broken-img') {
+          return new Response(
+            '<html><head><meta property="og:image" content="https://cdn.shop.example/blocked.jpg"></head></html>',
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        const tgMatch = /^https:\/\/api\.telegram\.org\/bot[^/]+\/(sendMessage|sendPhoto)$/.exec(
+          target,
+        );
+        if (tgMatch !== null) {
+          const method = tgMatch[1];
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          tgCalls.push({ method, body });
+          if (method === 'sendPhoto' && failNextSendPhoto) {
+            failNextSendPhoto = false;
+            return new Response(
+              JSON.stringify({ ok: false, error_code: 400, description: 'failed to get HTTP URL content' }),
+              { status: 400, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          if (method === 'sendMessage' && throwNextSendMessage) {
+            throwNextSendMessage = false;
+            throw new Error('simulated network failure');
+          }
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 900 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      };
+
+      // 1. Group gift without photo -> sendMessage with custom labels, notes, price, Open the Gift button
+      const res1 = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Leather Wallet',
+          owner: 'partner',
+          priority: 1,
+          price: 1200,
+          notes: 'Dark brown',
+        },
+        fetchFn: mockFetch,
+      });
+      assert.equal(res1.status, 201);
+      const gift1 = ((await res1.json()) as { gift: { id: number } }).gift;
+
+      assert.equal(tgCalls.length, 1);
+      assert.equal(tgCalls[0].method, 'sendMessage');
+      assert.equal(tgCalls[0].body.chat_id, GROUP_ID);
+      assert.equal(tgCalls[0].body.parse_mode, 'HTML');
+      assert.deepEqual(tgCalls[0].body.link_preview_options, { is_disabled: true });
+      const text1 = String(tgCalls[0].body.text);
+      assert.match(text1, /🎁 <b>A new gift was added by Ally<\/b>/);
+      assert.match(text1, /<b>Leather Wallet<\/b>/);
+      assert.match(text1, /🔥 · 👤 Bobby · 💰 1200 MDL/);
+      assert.match(text1, /📝 Dark brown/);
+      assert.deepEqual(tgCalls[0].body.reply_markup, {
+        inline_keyboard: [
+          [
+            {
+              text: '🎁 Open the Gift',
+              url: `https://t.me/couple_gift_test_bot/app?startapp=gift_${gift1.id}`,
+            },
+          ],
+        ],
+      });
+
+      // 2. Group gift with og:image -> sendPhoto with stripped external URL
+      tgCalls.length = 0;
+      const res2 = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Classic Watch',
+          owner: 'mine',
+          priority: 2,
+          url: 'https://shop.example/watch',
+        },
+        fetchFn: mockFetch,
+      });
+      assert.equal(res2.status, 201);
+      const gift2 = ((await res2.json()) as { gift: { id: number } }).gift;
+
+      assert.equal(tgCalls.length, 1);
+      assert.equal(tgCalls[0].method, 'sendPhoto');
+      assert.equal(tgCalls[0].body.chat_id, GROUP_ID);
+      assert.equal(tgCalls[0].body.photo, 'https://cdn.shop.example/watch.jpg');
+      assert.match(String(tgCalls[0].body.caption), /A new gift was added by Ally/);
+      assert.match(String(tgCalls[0].body.caption), /Classic Watch/);
+      assert.match(String(tgCalls[0].body.caption), /shop\.example/);
+      assert.deepEqual(tgCalls[0].body.reply_markup, {
+        inline_keyboard: [
+          [
+            {
+              text: '🎁 Open the Gift',
+              url: `https://t.me/couple_gift_test_bot/app?startapp=gift_${gift2.id}`,
+            },
+          ],
+        ],
+      });
+
+      // 3. Group gift with external image that Telegram fails to fetch -> falls back to sendMessage
+      tgCalls.length = 0;
+      failNextSendPhoto = true;
+      const res3 = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Silk Scarf',
+          owner: 'shared',
+          url: 'https://shop.example/broken-img',
+        },
+        fetchFn: mockFetch,
+      });
+      assert.equal(res3.status, 201);
+      assert.equal(tgCalls.length, 2);
+      assert.equal(tgCalls[0].method, 'sendPhoto');
+      assert.equal(tgCalls[1].method, 'sendMessage');
+      assert.match(String(tgCalls[1].body.text), /Silk Scarf/);
+      assert.match(String(tgCalls[1].body.text), /💑 Shared/);
+
+      // 4. Notification network failure does NOT fail the 201 gift creation
+      tgCalls.length = 0;
+      throwNextSendMessage = true;
+      const res4 = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Resilient Gift',
+          owner: 'mine',
+        },
+        fetchFn: mockFetch,
+      });
+      assert.equal(res4.status, 201);
+      assert.equal(tgCalls.length, 1);
+
+      // 5. STRICT SPOILER GUARD: Secret gift sends ZERO Telegram group messages!
+      tgCalls.length = 0;
+      const secretRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Top Secret Anniversary Ring',
+          owner: 'partner',
+          visibility: 'secret',
+          priority: 1,
+          price: 5000,
+          notes: 'Hidden in drawer',
+        },
+        fetchFn: mockFetch,
+      });
+      assert.equal(secretRes.status, 201);
+      assert.equal(tgCalls.length, 0);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('persists per-user language in prefs_json, validates PATCH /api/settings language, and localizes group notifications', async () => {
+    const handle = createTestDb();
+    try {
+      const repos = createRepositories(handle.db);
+      const env = makeEnv(handle.db);
+      const aliceAuth = buildSignedInitData(ALICE_USER, { chat_type: 'supergroup' });
+      const bobAuth = buildSignedInitData(BOB_USER, { chat_type: 'supergroup' });
+
+      // Default language is 'en' on GET /api/me and GET /api/settings
+      const meDefaultRes = await callApi(env, '/api/me', aliceAuth);
+      assert.equal(meDefaultRes.status, 200);
+      const meDefault = (await meDefaultRes.json()) as { settings: { language: string } };
+      assert.equal(meDefault.settings.language, 'en');
+
+      const settingsDefaultRes = await callApi(env, '/api/settings', bobAuth);
+      assert.equal(settingsDefaultRes.status, 200);
+      const settingsDefault = (await settingsDefaultRes.json()) as {
+        settings: { language: string };
+      };
+      assert.equal(settingsDefault.settings.language, 'en');
+
+      // Seed an unrelated key in Alice's prefs_json to verify preservation
+      await repos.settings.updateUserPrefs(
+        PARTNER_A_ID,
+        JSON.stringify({ customKey: 'keep-me' }),
+      );
+
+      // Invalid language -> 400
+      const invalidRes = await callApi(env, '/api/settings', aliceAuth, {
+        method: 'PATCH',
+        body: { language: 'fr' },
+      });
+      assert.equal(invalidRes.status, 400);
+
+      // PATCH Alice to 'ro' and Bob to 'ru'
+      const roRes = await callApi(env, '/api/settings', aliceAuth, {
+        method: 'PATCH',
+        body: { language: 'ro' },
+      });
+      assert.equal(roRes.status, 200);
+      const roJson = (await roRes.json()) as { settings: { language: string } };
+      assert.equal(roJson.settings.language, 'ro');
+
+      const aliceRow = await repos.settings.getUserById(PARTNER_A_ID);
+      assert.deepEqual(JSON.parse(aliceRow?.prefs_json ?? '{}'), {
+        customKey: 'keep-me',
+        language: 'ro',
+      });
+
+      const ruRes = await callApi(env, '/api/settings', bobAuth, {
+        method: 'PATCH',
+        body: { language: 'ru' },
+      });
+      assert.equal(ruRes.status, 200);
+      const ruJson = (await ruRes.json()) as { settings: { language: string } };
+      assert.equal(ruJson.settings.language, 'ru');
+
+      // GET /api/me reflects each user's own saved language independently
+      const aliceMe = (await (await callApi(env, '/api/me', aliceAuth)).json()) as {
+        settings: { language: string };
+      };
+      const bobMe = (await (await callApi(env, '/api/me', bobAuth)).json()) as {
+        settings: { language: string };
+      };
+      assert.equal(aliceMe.settings.language, 'ro');
+      assert.equal(bobMe.settings.language, 'ru');
+
+      // Localized group notifications when Romanian / Russian user adds a gift
+      const tgCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+      const mockTgFetch: typeof fetch = async (input, init) => {
+        const target = String(input);
+        const tgMatch = /^https:\/\/api\.telegram\.org\/bot[^/]+\/(sendMessage|sendPhoto)$/.exec(
+          target,
+        );
+        if (tgMatch !== null) {
+          tgCalls.push({
+            method: tgMatch[1],
+            body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+          });
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 901 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      };
+
+      const roGiftRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: { title: 'Espressor', owner: 'shared', priority: 1, price: 2500 },
+        fetchFn: mockTgFetch,
+      });
+      assert.equal(roGiftRes.status, 201);
+      const roGiftId = ((await roGiftRes.json()) as { gift: { id: number } }).gift.id;
+      assert.equal(tgCalls.length, 1);
+      assert.match(
+        String(tgCalls[0].body.text),
+        /🎁 <b>Un cadou nou a fost adăugat de Alice<\/b>/,
+      );
+      assert.match(String(tgCalls[0].body.text), /💑 Comun/);
+      assert.deepEqual(tgCalls[0].body.reply_markup, {
+        inline_keyboard: [
+          [
+            {
+              text: '🎁 Deschide cadoul',
+              url: `https://t.me/couple_gift_test_bot/app?startapp=gift_${roGiftId}`,
+            },
+          ],
+        ],
+      });
+
+      tgCalls.length = 0;
+      const ruGiftRes = await callApi(env, '/api/gifts', bobAuth, {
+        method: 'POST',
+        body: { title: 'Кофемолка', owner: 'shared', priority: 2 },
+        fetchFn: mockTgFetch,
+      });
+      assert.equal(ruGiftRes.status, 201);
+      const ruGiftId = ((await ruGiftRes.json()) as { gift: { id: number } }).gift.id;
+      assert.equal(tgCalls.length, 1);
+      assert.match(String(tgCalls[0].body.text), /🎁 <b>Новый подарок добавлен: Bob<\/b>/);
+      assert.match(String(tgCalls[0].body.text), /💑 Общий/);
+      assert.deepEqual(tgCalls[0].body.reply_markup, {
+        inline_keyboard: [
+          [
+            {
+              text: '🎁 Открыть подарок',
+              url: `https://t.me/couple_gift_test_bot/app?startapp=gift_${ruGiftId}`,
+            },
+          ],
+        ],
+      });
     } finally {
       handle.close();
     }

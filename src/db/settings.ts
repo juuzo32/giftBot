@@ -198,6 +198,25 @@ export function createSettingsRepository(db: D1Database): SettingsRepository {
     return user;
   }
 
+  async function updateUserPrefs(userId: number, prefsJson: string): Promise<UserRow> {
+    assertSafeInteger(userId, 'userId');
+
+    const result = await db
+      .prepare('UPDATE users SET prefs_json = ? WHERE user_id = ?')
+      .bind(prefsJson, userId)
+      .run();
+
+    if (result.meta.changes !== 1) {
+      throw new Error(`Cannot update prefs_json: user ${userId} does not exist`);
+    }
+
+    const user = await getUserById(userId);
+    if (user === null) {
+      throw new Error(`Failed to load user ${userId} after updating prefs_json`);
+    }
+    return user;
+  }
+
   async function getUserById(userId: number): Promise<UserRow | null> {
     assertSafeInteger(userId, 'userId');
     return db
@@ -228,6 +247,7 @@ export function createSettingsRepository(db: D1Database): SettingsRepository {
     setActivePanelMessageId,
     migrateGroupId,
     upsertUser,
+    updateUserPrefs,
     getUserById,
     listUsers,
     getPartner,

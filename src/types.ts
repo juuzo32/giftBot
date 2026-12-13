@@ -46,6 +46,7 @@ export type MediaType = 'photo' | 'document' | 'video';
 export type GiftMessageRole = 'source' | 'bot_card';
 export type ClaimState = 'claimed' | 'purchased';
 export type AutoCaptureMode = 'off' | 'prompt' | 'auto';
+export type AppLanguage = 'en' | 'ro' | 'ru';
 
 export type ListSortMode = 'priority' | 'newest' | 'price_asc' | 'price_desc';
 export type ListOwnerFilter = 'all' | 'shared' | number;
@@ -318,6 +319,7 @@ export interface SettingsRepository {
   setActivePanelMessageId(messageId: number | null): Promise<void>;
   migrateGroupId(oldGroupId: number, newGroupId: number): Promise<void>;
   upsertUser(input: UpsertUserInput): Promise<UserRow>;
+  updateUserPrefs(userId: number, prefsJson: string): Promise<UserRow>;
   getUserById(userId: number): Promise<UserRow | null>;
   listUsers(): Promise<UserRow[]>;
   getPartner(userId: number): Promise<UserRow | null>;

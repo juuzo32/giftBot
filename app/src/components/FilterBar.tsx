@@ -1,4 +1,6 @@
+import { t } from '../i18n.ts';
 import type {
+  AppLanguage,
   OwnerFilter,
   Priority,
   SortMode,
@@ -7,10 +9,11 @@ import type {
 import {
   getPartnerLabel,
   getPriorityMeta,
-  SORT_OPTIONS,
+  getSortOptions,
 } from '../utils/format.ts';
 
 export interface FilterBarProps {
+  lang: AppLanguage;
   owner: OwnerFilter;
   priority: Priority | null;
   sort: SortMode;
@@ -26,6 +29,7 @@ export interface FilterBarProps {
 const PRIORITIES: readonly Priority[] = [1, 2, 3, 4];
 
 export function FilterBar({
+  lang,
   owner,
   priority,
   sort,
@@ -39,25 +43,26 @@ export function FilterBar({
 }: FilterBarProps) {
   const partnerTabLabel = partner
     ? getPartnerLabel(partner, partnerLabels)
-    : "Partner's";
+    : t(lang, 'common.partnerPossessive');
 
   const ownerTabs: ReadonlyArray<{ value: OwnerFilter; label: string }> = [
-    { value: 'all', label: 'All' },
-    { value: 'mine', label: 'Mine' },
+    { value: 'all', label: t(lang, 'filter.ownerAll') },
+    { value: 'mine', label: t(lang, 'filter.ownerMine') },
     { value: 'partner', label: partnerTabLabel },
-    { value: 'shared', label: '💑 Shared' },
+    { value: 'shared', label: `💑 ${t(lang, 'filter.ownerShared')}` },
   ];
 
-  const currentSortIndex = SORT_OPTIONS.findIndex((opt) => opt.value === sort);
-  const currentSortOption = SORT_OPTIONS[currentSortIndex >= 0 ? currentSortIndex : 0];
+  const sortOptions = getSortOptions(lang);
+  const currentSortIndex = sortOptions.findIndex((opt) => opt.value === sort);
+  const currentSortOption = sortOptions[currentSortIndex >= 0 ? currentSortIndex : 0];
   const nextSortOption =
-    SORT_OPTIONS[(currentSortIndex + 1) % SORT_OPTIONS.length];
+    sortOptions[(currentSortIndex + 1) % sortOptions.length];
 
   return (
-    <section className="filter-bar" aria-label="Filters and sorting">
+    <section className="filter-bar" aria-label={t(lang, 'filter.sectionLabel')}>
       <div className="search-row">
         <label className="visually-hidden" htmlFor="gallery-search">
-          Search gifts
+          {t(lang, 'filter.searchLabel')}
         </label>
         <div className="search-input-wrap">
           <span className="search-icon" aria-hidden="true">
@@ -67,7 +72,7 @@ export function FilterBar({
             id="gallery-search"
             type="search"
             className="search-input"
-            placeholder="Search gifts, notes, or links..."
+            placeholder={t(lang, 'filter.searchPlaceholder')}
             value={search}
             onInput={(e) => onSearchChange(e.currentTarget.value)}
           />
@@ -75,7 +80,7 @@ export function FilterBar({
             <button
               type="button"
               className="search-clear"
-              aria-label="Clear search"
+              aria-label={t(lang, 'filter.clearSearch')}
               onClick={() => onSearchChange('')}
             >
               ✕
@@ -85,14 +90,14 @@ export function FilterBar({
         <button
           type="button"
           className="sort-btn"
-          title={`Sort: ${currentSortOption.label}`}
+          title={t(lang, 'sort.tooltip', { label: currentSortOption.label })}
           onClick={() => onSortChange(nextSortOption.value)}
         >
           ↕️ {currentSortOption.label}
         </button>
       </div>
 
-      <div className="segmented-tabs" role="tablist" aria-label="Wishlist owner">
+      <div className="segmented-tabs" role="tablist" aria-label={t(lang, 'filter.ownerListLabel')}>
         {ownerTabs.map((tab) => (
           <button
             key={tab.value}
@@ -107,17 +112,17 @@ export function FilterBar({
         ))}
       </div>
 
-      <div className="chips-scroll" aria-label="Priority filter">
+      <div className="chips-scroll" aria-label={t(lang, 'filter.priorityLabel')}>
         <button
           type="button"
           className={`chip${priority === null ? ' is-active' : ''}`}
           aria-pressed={priority === null}
           onClick={() => onPriorityChange(null)}
         >
-          All
+          {t(lang, 'common.all')}
         </button>
         {PRIORITIES.map((p) => {
-          const meta = getPriorityMeta(p);
+          const meta = getPriorityMeta(p, lang);
           const active = priority === p;
           return (
             <button

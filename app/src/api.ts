@@ -166,6 +166,7 @@ export interface UpdateSettingsPayload {
   default_currency?: string;
   partner_labels?: Record<string, string>;
   timezone?: string;
+  language?: AppSettings['language'];
 }
 
 export function updateSettings(

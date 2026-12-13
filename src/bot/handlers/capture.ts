@@ -15,6 +15,7 @@ import {
   parsePriceInput,
 } from '../format.ts';
 import { tryDeleteMessage, trySetReaction } from '../cleanup.ts';
+import { notifyGroupGiftAdded } from '../notify.ts';
 import {
   buildExternalMediaInput,
   extractLinkPreviewImage,
@@ -362,6 +363,37 @@ async function confirmSavedGiftInChat(
   }
 }
 
+async function notifyGroupGiftCreated(
+  ctx: BotContext,
+  gift: GiftWithMedia,
+  settings?: GroupSettingsRow,
+): Promise<void> {
+  if (gift.visibility !== 'group' || ctx.from === undefined) {
+    return;
+  }
+  const activeSettings = settings ?? (await getActiveSettings(ctx));
+  const users = await ctx.repos.settings.listUsers();
+  const fallbackDisplayName =
+    [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ').trim() ||
+    ctx.from.username ||
+    String(ctx.from.id);
+  const addedByUser = users.find((u) => u.user_id === ctx.from?.id) ?? {
+    user_id: ctx.from.id,
+    display_name: fallbackDisplayName,
+  };
+
+  await notifyGroupGiftAdded({
+    config: ctx.appConfig,
+    groupId: activeSettings.active_group_id,
+    gift,
+    addedByUser,
+    users,
+    defaultCurrency: activeSettings.default_currency,
+    partnerLabelsJson: activeSettings.partner_labels_json,
+    api: ctx.api,
+  });
+}
+
 async function resolveMediaWithLinkPreview(
   url: string | null,
   media: ReadonlyArray<NewGiftMediaInput>,
@@ -437,6 +469,7 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
 
   if (created) {
     await confirmSavedGiftInChat(ctx, gift, ctx.msg.message_id);
+    await notifyGroupGiftCreated(ctx, gift, settings);
   }
 }
 
@@ -478,6 +511,7 @@ async function saveOrCoalesceGroupGift(
 
   if (created) {
     await confirmSavedGiftInChat(ctx, gift, ctx.msg.message_id);
+    await notifyGroupGiftCreated(ctx, gift);
     return;
   }
 
@@ -570,7 +604,7 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
     const ownerUserId = ownerChoice === 's' ? null : ctx.from.id;
     const finalMedia = await resolveMediaWithLinkPreview(session.url, session.media);
 
-    const { gift } = await ctx.repos.gifts.createGroupGift({
+    const { gift, created } = await ctx.repos.gifts.createGroupGift({
       ownerType,
       ownerUserId,
       addedByUserId: ctx.from.id,
@@ -600,6 +634,10 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
     }
 
     await trySetReaction(ctx.api, ctx.chat.id, session.sourceMessageId, '🎉');
+
+    if (created) {
+      await notifyGroupGiftCreated(ctx, gift);
+    }
 
     await ctx.answerCallbackQuery({
       text: ownerChoice === 's' ? '✅ Saved to Shared!' : '✅ Saved to My List!',

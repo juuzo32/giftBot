@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { createGift } from '../api.ts';
+import { t } from '../i18n.ts';
 import { hapticNotification, hapticSelection } from '../telegram.ts';
-import type { GiftItem, Priority, UserInfo } from '../types.ts';
+import type { AppLanguage, GiftItem, Priority, UserInfo } from '../types.ts';
 import { getPartnerLabel, getPriorityMeta } from '../utils/format.ts';
 import { attachFormValidation } from '../utils/formValidation.ts';
 import { ModalDialog } from './ModalDialog.tsx';
 
 export interface AddGiftModalProps {
+  lang: AppLanguage;
   open: boolean;
   onClose: () => void;
   defaultCurrency: string;
@@ -19,6 +21,7 @@ const CURRENCIES = ['MDL', 'EUR', 'USD', 'RON'] as const;
 const PRIORITIES: readonly Priority[] = [1, 2, 3, 4];
 
 export function AddGiftModal({
+  lang,
   open,
   onClose,
   defaultCurrency,
@@ -61,7 +64,7 @@ export function AddGiftModal({
 
   const partnerName = partner
     ? getPartnerLabel(partner, partnerLabels)
-    : 'Partner (not joined yet)';
+    : t(lang, 'common.partnerNotJoined');
 
   const handleSubmit = async (e: Event) => {
     e.preventDefault();
@@ -92,14 +95,20 @@ export function AddGiftModal({
       onClose();
     } catch (err) {
       hapticNotification('error');
-      setSubmitError(err instanceof Error ? err.message : 'Failed to save gift');
+      setSubmitError(err instanceof Error ? err.message : t(lang, 'form.saveGiftError'));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <ModalDialog open={open} onClose={onClose} title="Add Gift" variant="modal">
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title={t(lang, 'form.addGiftTitle')}
+      lang={lang}
+      variant="modal"
+    >
       <form ref={formRef} className="stack-form" onSubmit={handleSubmit} noValidate>
         {submitError !== null && (
           <div className="banner banner--error" role="alert">
@@ -108,9 +117,9 @@ export function AddGiftModal({
         )}
 
         <div className="field">
-          <label htmlFor="add-title">Title *</label>
+          <label htmlFor="add-title">{t(lang, 'form.titleLabel')}</label>
           <span id="add-title-hint" className="hint">
-            What is the gift? (up to 200 characters)
+            {t(lang, 'form.titleHintAdd')}
           </span>
           <input
             id="add-title"
@@ -120,20 +129,20 @@ export function AddGiftModal({
             maxLength={200}
             aria-describedby="add-title-hint"
             data-error="add-title-error"
-            placeholder="e.g. Ceramic pour-over kettle"
+            placeholder={t(lang, 'form.titlePlaceholder')}
             value={title}
             onInput={(e) => setTitle(e.currentTarget.value)}
           />
           <div id="add-title-error" className="error-msg">
-            <span role="img" aria-label="Error">
+            <span role="img" aria-label={t(lang, 'common.error')}>
               ❌
             </span>{' '}
-            Enter a gift title (1–200 characters).
+            {t(lang, 'form.titleError')}
           </div>
         </div>
 
         <div className="field">
-          <span className="field__label">For who?</span>
+          <span className="field__label">{t(lang, 'form.forWho')}</span>
           <div className="segmented-tabs">
             <button
               type="button"
@@ -144,7 +153,7 @@ export function AddGiftModal({
                 setHideFromPartner(false);
               }}
             >
-              👤 Mine
+              👤 {t(lang, 'owner.mine')}
             </button>
             <button
               type="button"
@@ -166,7 +175,7 @@ export function AddGiftModal({
                 setHideFromPartner(false);
               }}
             >
-              💑 Shared
+              💑 {t(lang, 'owner.shared')}
             </button>
           </div>
         </div>
@@ -174,10 +183,8 @@ export function AddGiftModal({
         {owner === 'partner' && partner !== null && (
           <label className="toggle-row">
             <div>
-              <strong>🤫 Hide from {partnerName}</strong>
-              <div className="hint">
-                Only you will see this gift idea so you don&apos;t forget it
-              </div>
+              <strong>🤫 {t(lang, 'form.hideFrom', { name: partnerName })}</strong>
+              <div className="hint">{t(lang, 'form.hideFromHint')}</div>
             </div>
             <input
               type="checkbox"
@@ -191,10 +198,10 @@ export function AddGiftModal({
         )}
 
         <div className="field">
-          <span className="field__label">Priority</span>
+          <span className="field__label">{t(lang, 'form.priorityLabel')}</span>
           <div className="priority-grid">
             {PRIORITIES.map((p) => {
-              const meta = getPriorityMeta(p);
+              const meta = getPriorityMeta(p, lang);
               return (
                 <button
                   key={p}
@@ -217,9 +224,9 @@ export function AddGiftModal({
 
         <div className="field-row">
           <div className="field field--grow">
-            <label htmlFor="add-price">Price</label>
+            <label htmlFor="add-price">{t(lang, 'form.priceLabel')}</label>
             <span id="add-price-hint" className="hint">
-              Optional amount (e.g. 450 or 49.99)
+              {t(lang, 'form.priceHintAdd')}
             </span>
             <input
               id="add-price"
@@ -235,15 +242,15 @@ export function AddGiftModal({
               onInput={(e) => setPrice(e.currentTarget.value)}
             />
             <div id="add-price-error" className="error-msg">
-              <span role="img" aria-label="Error">
+              <span role="img" aria-label={t(lang, 'common.error')}>
                 ❌
               </span>{' '}
-              Enter a non-negative price (e.g. 450 or 49.99).
+              {t(lang, 'form.priceErrorAdd')}
             </div>
           </div>
 
           <div className="field field--currency">
-            <label htmlFor="add-currency">Currency</label>
+            <label htmlFor="add-currency">{t(lang, 'form.currencyLabel')}</label>
             <span className="hint" aria-hidden="true">
               ISO
             </span>
@@ -262,9 +269,9 @@ export function AddGiftModal({
         </div>
 
         <div className="field">
-          <label htmlFor="add-url">Link</label>
+          <label htmlFor="add-url">{t(lang, 'form.linkLabel')}</label>
           <span id="add-url-hint" className="hint">
-            Must start with https:// or http://
+            {t(lang, 'form.linkHint')}
           </span>
           <input
             id="add-url"
@@ -277,17 +284,17 @@ export function AddGiftModal({
             onInput={(e) => setUrl(e.currentTarget.value)}
           />
           <div id="add-url-error" className="error-msg">
-            <span role="img" aria-label="Error">
+            <span role="img" aria-label={t(lang, 'common.error')}>
               ❌
             </span>{' '}
-            Enter a valid URL starting with https:// or http://.
+            {t(lang, 'form.linkError')}
           </div>
         </div>
 
         <div className="field">
-          <label htmlFor="add-notes">Notes</label>
+          <label htmlFor="add-notes">{t(lang, 'form.notesLabel')}</label>
           <span id="add-notes-hint" className="hint">
-            Color, size, store, or details
+            {t(lang, 'form.notesHintAdd')}
           </span>
           <textarea
             id="add-notes"
@@ -295,7 +302,7 @@ export function AddGiftModal({
             rows={3}
             maxLength={2000}
             aria-describedby="add-notes-hint"
-            placeholder="Optional notes..."
+            placeholder={t(lang, 'form.notesPlaceholder')}
             value={notes}
             onInput={(e) => setNotes(e.currentTarget.value)}
           />
@@ -308,10 +315,10 @@ export function AddGiftModal({
             onClick={onClose}
             disabled={submitting}
           >
-            Cancel
+            {t(lang, 'common.cancel')}
           </button>
           <button type="submit" className="btn btn--primary" disabled={submitting}>
-            {submitting ? 'Saving...' : 'Save Gift'}
+            {submitting ? t(lang, 'common.saving') : t(lang, 'form.saveGift')}
           </button>
         </div>
       </form>

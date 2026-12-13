@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
 import { updateSettings } from '../api.ts';
+import { SUPPORTED_LANGUAGES, t } from '../i18n.ts';
 import { hapticNotification, hapticSelection } from '../telegram.ts';
-import type { AppSettings, AutoCaptureMode, UserInfo } from '../types.ts';
+import type { AppLanguage, AppSettings, AutoCaptureMode, UserInfo } from '../types.ts';
 import { ModalDialog } from './ModalDialog.tsx';
 
 export interface SettingsDrawerProps {
+  lang: AppLanguage;
   open: boolean;
   onClose: () => void;
   settings: AppSettings;
@@ -12,12 +14,6 @@ export interface SettingsDrawerProps {
   onSaved: (settings: AppSettings) => void;
   onToast: (message: string) => void;
 }
-
-const CAPTURE_MODES: ReadonlyArray<{ value: AutoCaptureMode; label: string }> = [
-  { value: 'prompt', label: 'Prompt' },
-  { value: 'auto', label: 'Auto-save' },
-  { value: 'off', label: 'Manual only' },
-];
 
 const CURRENCIES = ['MDL', 'EUR', 'USD', 'RON'] as const;
 const TIMEZONE_PRESETS = [
@@ -30,6 +26,7 @@ const TIMEZONE_PRESETS = [
 ] as const;
 
 export function SettingsDrawer({
+  lang,
   open,
   onClose,
   settings,
@@ -37,6 +34,7 @@ export function SettingsDrawer({
   onSaved,
   onToast,
 }: SettingsDrawerProps) {
+  const [language, setLanguage] = useState<AppLanguage>(settings.language);
   const [captureMode, setCaptureMode] = useState<AutoCaptureMode>(settings.auto_capture_mode);
   const [photoPrompt, setPhotoPrompt] = useState(settings.photo_prompt);
   const [currency, setCurrency] = useState(settings.default_currency);
@@ -47,6 +45,7 @@ export function SettingsDrawer({
 
   useEffect(() => {
     if (open) {
+      setLanguage(settings.language);
       setCaptureMode(settings.auto_capture_mode);
       setPhotoPrompt(settings.photo_prompt);
       setCurrency(settings.default_currency);
@@ -56,12 +55,19 @@ export function SettingsDrawer({
     }
   }, [open, settings]);
 
+  const captureModes: ReadonlyArray<{ value: AutoCaptureMode; label: string }> = [
+    { value: 'prompt', label: t(lang, 'settings.capturePrompt') },
+    { value: 'auto', label: t(lang, 'settings.captureAuto') },
+    { value: 'off', label: t(lang, 'settings.captureOff') },
+  ];
+
   const handleSave = async (e: Event) => {
     e.preventDefault();
     setSaving(true);
     setErrorMsg(null);
     try {
       const updated = await updateSettings({
+        language,
         auto_capture_mode: captureMode,
         photo_prompt: photoPrompt,
         default_currency: currency,
@@ -71,17 +77,23 @@ export function SettingsDrawer({
       hapticNotification('success');
       onSaved(updated);
       onClose();
-      onToast('Settings updated');
+      onToast(t(updated.language, 'toast.settingsUpdated'));
     } catch (err) {
       hapticNotification('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save settings');
+      setErrorMsg(err instanceof Error ? err.message : t(lang, 'settings.saveError'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <ModalDialog open={open} onClose={onClose} title="Settings" variant="drawer">
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title={t(lang, 'settings.title')}
+      lang={lang}
+      variant="drawer"
+    >
       <form className="stack-form" onSubmit={handleSave}>
         {errorMsg !== null && (
           <div className="banner banner--error" role="alert">
@@ -90,12 +102,29 @@ export function SettingsDrawer({
         )}
 
         <div className="field">
-          <span className="field__label">Group Auto-Capture</span>
-          <span className="hint">
-            How the bot reacts when links, forwards, or #gift messages are posted
-          </span>
+          <span className="field__label">{t(lang, 'settings.languageLabel')}</span>
           <div className="segmented-tabs">
-            {CAPTURE_MODES.map((mode) => (
+            {SUPPORTED_LANGUAGES.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className={`segmented-tab${language === option.value ? ' is-active' : ''}`}
+                onClick={() => {
+                  hapticSelection();
+                  setLanguage(option.value);
+                }}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="field">
+          <span className="field__label">{t(lang, 'settings.autoCaptureLabel')}</span>
+          <span className="hint">{t(lang, 'settings.autoCaptureHint')}</span>
+          <div className="segmented-tabs">
+            {captureModes.map((mode) => (
               <button
                 key={mode.value}
                 type="button"
@@ -113,8 +142,8 @@ export function SettingsDrawer({
 
         <label className="toggle-row">
           <div>
-            <strong>Photo Capture Prompts</strong>
-            <div className="hint">Prompt to save photos sent in the couple group</div>
+            <strong>{t(lang, 'settings.photoPromptLabel')}</strong>
+            <div className="hint">{t(lang, 'settings.photoPromptHint')}</div>
           </div>
           <input
             type="checkbox"
@@ -127,7 +156,7 @@ export function SettingsDrawer({
         </label>
 
         <div className="field">
-          <label htmlFor="cfg-currency">Default Currency</label>
+          <label htmlFor="cfg-currency">{t(lang, 'settings.defaultCurrencyLabel')}</label>
           <select
             id="cfg-currency"
             value={currency}
@@ -143,8 +172,8 @@ export function SettingsDrawer({
 
         {users.length > 0 && (
           <div className="field">
-            <span className="field__label">Partner Display Labels</span>
-            <span className="hint">Optional custom nicknames shown on gift cards</span>
+            <span className="field__label">{t(lang, 'settings.partnerLabelsLabel')}</span>
+            <span className="hint">{t(lang, 'settings.partnerLabelsHint')}</span>
             <div className="labels-stack">
               {users.map((u) => {
                 const key = String(u.user_id);
@@ -170,7 +199,7 @@ export function SettingsDrawer({
         )}
 
         <div className="field">
-          <label htmlFor="cfg-timezone">Your Timezone</label>
+          <label htmlFor="cfg-timezone">{t(lang, 'settings.timezoneLabel')}</label>
           <input
             id="cfg-timezone"
             type="text"
@@ -193,10 +222,10 @@ export function SettingsDrawer({
             disabled={saving}
             onClick={onClose}
           >
-            Cancel
+            {t(lang, 'common.cancel')}
           </button>
           <button type="submit" className="btn btn--primary" disabled={saving}>
-            {saving ? 'Saving...' : 'Save Settings'}
+            {saving ? t(lang, 'common.saving') : t(lang, 'settings.save')}
           </button>
         </div>
       </form>

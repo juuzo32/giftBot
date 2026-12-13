@@ -1,4 +1,5 @@
-import type { GiftItem, UserInfo } from '../types.ts';
+import { t } from '../i18n.ts';
+import type { AppLanguage, GiftItem, UserInfo } from '../types.ts';
 import {
   computeClaimedTotals,
   formatCurrencyTotalsMap,
@@ -8,6 +9,7 @@ import {
 } from '../utils/format.ts';
 
 export interface ClaimedTabProps {
+  lang: AppLanguage;
   items: GiftItem[];
   loading: boolean;
   currentUserId: number;
@@ -18,6 +20,7 @@ export interface ClaimedTabProps {
 }
 
 export function ClaimedTab({
+  lang,
   items,
   loading,
   currentUserId,
@@ -29,37 +32,38 @@ export function ClaimedTab({
   const { combinedByCurrency } = computeClaimedTotals(items, defaultCurrency);
 
   return (
-    <section className="claimed-tab" aria-label="My secret shopping tracker">
+    <section className="claimed-tab" aria-label={t(lang, 'claimed.sectionLabel')}>
       <div className="summary-card">
         <div className="summary-card__total">
-          <span>Total budget</span>
+          <span>{t(lang, 'claimed.totalBudget')}</span>
           <strong>{formatCurrencyTotalsMap(combinedByCurrency)}</strong>
         </div>
       </div>
 
       {loading ? (
-        <div className="empty-state">Loading your secret shopping list...</div>
+        <div className="empty-state">{t(lang, 'claimed.loading')}</div>
       ) : items.length === 0 ? (
         <div className="empty-state">
           <div className="empty-state__icon" aria-hidden="true">
             🛍️
           </div>
-          <h3>Nothing claimed yet</h3>
-          <p>
-            Open any partner or shared gift in the Gallery to claim it or mark it purchased privately.
-          </p>
+          <h3>{t(lang, 'claimed.emptyTitle')}</h3>
+          <p>{t(lang, 'claimed.emptyDesc')}</p>
         </div>
       ) : (
         <div className="claimed-list">
           {items.map((gift) => {
-            const prio = getPriorityMeta(gift.priority);
+            const prio = getPriorityMeta(gift.priority, lang);
             const stateLabel =
-              gift.claim?.state === 'purchased' ? '🛍️ Purchased' : '👀 Claimed';
+              gift.claim?.state === 'purchased'
+                ? `🛍️ ${t(lang, 'gift.purchased')}`
+                : `👀 ${t(lang, 'gift.claimed')}`;
             const ownerLabel = resolveOwnerLabel(
               gift,
               currentUserId,
               users,
               partnerLabels,
+              lang,
             );
             const thumb = gift.media.find((m) => m.media_type === 'photo') ?? null;
 
@@ -88,7 +92,7 @@ export function ClaimedTab({
                     </span>
                     <span>{ownerLabel}</span>
                     <span>
-                      {formatPrice(gift.price_minor, gift.currency, defaultCurrency)}
+                      {formatPrice(gift.price_minor, gift.currency, defaultCurrency, lang)}
                     </span>
                   </div>
                   {gift.claim?.secret_note && (

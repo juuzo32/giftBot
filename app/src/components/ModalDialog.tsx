@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
+import { t } from '../i18n.ts';
+import type { AppLanguage } from '../types.ts';
 
 export interface ModalDialogProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  lang?: AppLanguage;
   variant?: 'sheet' | 'modal' | 'drawer';
   headerExtra?: ComponentChildren;
   children: ComponentChildren;
@@ -14,6 +17,7 @@ export function ModalDialog({
   open,
   onClose,
   title,
+  lang = 'en',
   variant = 'modal',
   headerExtra,
   children,
@@ -95,7 +99,7 @@ export function ModalDialog({
             <button
               type="button"
               className="icon-btn"
-              aria-label="Close"
+              aria-label={t(lang, 'common.close')}
               onClick={() => dialogRef.current?.close()}
             >
               ✕

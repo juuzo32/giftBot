@@ -3,6 +3,7 @@ export type OwnerType = 'user' | 'shared';
 export type GiftStatus = 'active' | 'gifted' | 'archived';
 export type ClaimState = 'claimed' | 'purchased';
 export type AutoCaptureMode = 'off' | 'prompt' | 'auto';
+export type AppLanguage = 'en' | 'ro' | 'ru';
 export type MiniAppMode = 'unified' | 'dm' | 'group';
 export type GiftVisibility = 'group' | 'secret';
 
@@ -59,6 +60,7 @@ export interface AppSettings {
   photo_prompt: boolean;
   partner_labels: Record<string, string>;
   timezone: string;
+  language: AppLanguage;
 }
 
 export interface MeResponse {

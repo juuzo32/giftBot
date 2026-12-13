@@ -43,12 +43,10 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       return;
     }
 
-    const kb = new InlineKeyboard()
-      .url(
-        '🎁 Open Gift Gallery',
-        buildGroupMiniAppUrl(botUsername, ctx.appConfig.miniAppShortName),
-      )
-      .text('✖️ Close', 'ui:close');
+    const kb = new InlineKeyboard().url(
+      '🎁 Open Gift Gallery',
+      buildGroupMiniAppUrl(botUsername, ctx.appConfig.miniAppShortName),
+    );
 
     if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
       await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);

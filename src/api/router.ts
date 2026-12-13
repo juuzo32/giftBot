@@ -12,8 +12,11 @@ import {
   isPublicHttpUrl,
 } from './linkPreview.ts';
 import { normalizeUrl, parsePriceInput } from '../bot/format.ts';
+import { parseUserLanguage } from '../bot/i18n.ts';
+import { notifyGroupGiftAdded } from '../bot/notify.ts';
 import type {
   AppConfig,
+  AppLanguage,
   AutoCaptureMode,
   DmGiftView,
   GiftClaimRow,
@@ -44,6 +47,7 @@ const VALID_OWNERS = new Set(['all', 'mine', 'partner', 'shared']);
 const VALID_SORTS = new Set<ListSortMode>(['priority', 'newest', 'price_asc', 'price_desc']);
 const VALID_BUDGETS = new Set(['under_500', '500_1500', '1500_3000', 'over_3000', 'none']);
 const VALID_CAPTURE_MODES = new Set<AutoCaptureMode>(['prompt', 'auto', 'off']);
+const VALID_LANGUAGES = new Set<AppLanguage>(['en', 'ro', 'ru']);
 
 export interface ApiDeps {
   fetchFn?: typeof fetch;
@@ -100,6 +104,7 @@ export interface ApiSettingsDto {
   photo_prompt: boolean;
   partner_labels: Record<string, string>;
   timezone: string;
+  language: AppLanguage;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -152,9 +157,22 @@ function formatUserDto(user: UserRow): ApiUserDto {
   };
 }
 
+function parsePrefsObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return { ...(parsed as Record<string, unknown>) };
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 function formatSettingsDto(
   groupSettings: GroupSettingsRow,
   userTimezone: string,
+  userLanguage: AppLanguage,
 ): ApiSettingsDto {
   return {
     default_currency: groupSettings.default_currency,
@@ -162,6 +180,7 @@ function formatSettingsDto(
     photo_prompt: groupSettings.photo_prompt === 1,
     partner_labels: parsePartnerLabelsJson(groupSettings.partner_labels_json),
     timezone: userTimezone,
+    language: userLanguage,
   };
 }
 
@@ -641,7 +660,11 @@ export async function handleApiRequest(
       user: formatUserDto(userRow),
       partner: partnerRow !== null ? formatUserDto(partnerRow) : null,
       users: users.map(formatUserDto),
-      settings: formatSettingsDto(groupSettings, userRow.timezone),
+      settings: formatSettingsDto(
+        groupSettings,
+        userRow.timezone,
+        parseUserLanguage(userRow.prefs_json),
+      ),
     });
   }
 
@@ -650,7 +673,11 @@ export async function handleApiRequest(
     if (request.method === 'GET') {
       return jsonResponse({
         ok: true,
-        settings: formatSettingsDto(groupSettings, userRow.timezone),
+        settings: formatSettingsDto(
+          groupSettings,
+          userRow.timezone,
+          parseUserLanguage(userRow.prefs_json),
+        ),
       });
     }
     if (request.method === 'PATCH') {
@@ -735,12 +762,23 @@ export async function handleApiRequest(
         nextTimezone = tz;
       }
 
+      let nextLanguage: AppLanguage | null = null;
+      if ('language' in body) {
+        if (
+          typeof body.language !== 'string' ||
+          !VALID_LANGUAGES.has(body.language as AppLanguage)
+        ) {
+          return errorJson(400, 'language must be one of: en, ro, ru');
+        }
+        nextLanguage = body.language as AppLanguage;
+      }
+
       const updatedGroupSettings =
         Object.keys(patch).length > 0
           ? await repos.settings.updateGroupSettings(patch)
           : groupSettings;
 
-      const updatedUser =
+      let updatedUser =
         nextTimezone !== userRow.timezone
           ? await repos.settings.upsertUser({
               userId: requesterId,
@@ -750,9 +788,22 @@ export async function handleApiRequest(
             })
           : userRow;
 
+      if (nextLanguage !== null && nextLanguage !== parseUserLanguage(updatedUser.prefs_json)) {
+        const nextPrefs = parsePrefsObject(updatedUser.prefs_json);
+        nextPrefs.language = nextLanguage;
+        updatedUser = await repos.settings.updateUserPrefs(
+          requesterId,
+          JSON.stringify(nextPrefs),
+        );
+      }
+
       return jsonResponse({
         ok: true,
-        settings: formatSettingsDto(updatedGroupSettings, updatedUser.timezone),
+        settings: formatSettingsDto(
+          updatedGroupSettings,
+          updatedUser.timezone,
+          parseUserLanguage(updatedUser.prefs_json),
+        ),
       });
     }
     return errorJson(405, 'Method not allowed');
@@ -1009,6 +1060,24 @@ export async function handleApiRequest(
                 media: previewMedia,
               })
             ).gift;
+
+      if (gift.visibility === 'group') {
+        try {
+          const users = await repos.settings.listUsers();
+          await notifyGroupGiftAdded({
+            config,
+            groupId: groupSettings.active_group_id,
+            gift,
+            addedByUser: userRow,
+            users,
+            defaultCurrency: groupSettings.default_currency,
+            partnerLabelsJson: groupSettings.partner_labels_json,
+            fetchFn,
+          });
+        } catch (err) {
+          console.warn('[giftbot] Failed to notify group about newly added gift:', err);
+        }
+      }
 
       const dto = await serializeGiftForResponse(
         gift,

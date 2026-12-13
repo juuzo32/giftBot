@@ -5,6 +5,7 @@ import {
   mutateGiftClaim,
   updateGift,
 } from '../api.ts';
+import { t } from '../i18n.ts';
 import {
   hapticImpact,
   hapticNotification,
@@ -12,6 +13,7 @@ import {
   openExternalLink,
 } from '../telegram.ts';
 import type {
+  AppLanguage,
   GiftItem,
   Priority,
   UserInfo,
@@ -28,6 +30,7 @@ import { attachFormValidation } from '../utils/formValidation.ts';
 import { ModalDialog } from './ModalDialog.tsx';
 
 export interface GiftDetailSheetProps {
+  lang: AppLanguage;
   gift: GiftItem | null;
   onClose: () => void;
   currentUserId: number;
@@ -54,6 +57,7 @@ function resolveGiftOwnerKey(
 }
 
 export function GiftDetailSheet({
+  lang,
   gift,
   onClose,
   currentUserId,
@@ -116,17 +120,17 @@ export function GiftDetailSheet({
 
   const photos = gift.media.filter((m) => m.media_type === 'photo');
   const clampedSlide = Math.min(slideIndex, Math.max(0, photos.length - 1));
-  const ownerLabel = resolveOwnerLabel(gift, currentUserId, users, partnerLabels);
+  const ownerLabel = resolveOwnerLabel(gift, currentUserId, users, partnerLabels, lang);
   const partnerName = partner
     ? getPartnerLabel(partner, partnerLabels)
-    : 'Partner (not joined yet)';
+    : t(lang, 'common.partnerNotJoined');
   const secretPartner =
     gift.owner_user_id !== null
       ? users.find((u) => u.user_id === gift.owner_user_id)
       : partner ?? undefined;
   const secretPartnerName = secretPartner
     ? getPartnerLabel(secretPartner, partnerLabels)
-    : 'Partner';
+    : t(lang, 'common.partner');
 
   const handlePriorityTap = async (nextPriority: Priority) => {
     if (busy || gift.priority === nextPriority) {
@@ -138,11 +142,16 @@ export function GiftDetailSheet({
     try {
       const updated = await updateGift(gift.id, { priority: nextPriority });
       onUpdated(updated);
-      const nextMeta = getPriorityMeta(nextPriority);
-      onToast(`Priority set to ${nextMeta.emoji} ${nextMeta.label}`);
+      const nextMeta = getPriorityMeta(nextPriority, lang);
+      onToast(
+        t(lang, 'toast.priorityUpdated', {
+          emoji: nextMeta.emoji,
+          label: nextMeta.label,
+        }),
+      );
     } catch (err) {
       hapticNotification('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update priority');
+      setErrorMsg(err instanceof Error ? err.message : t(lang, 'toast.priorityError'));
     } finally {
       setBusy(false);
     }
@@ -173,10 +182,10 @@ export function GiftDetailSheet({
       hapticNotification('success');
       setEditing(false);
       onUpdated(updated);
-      onToast('Gift updated');
+      onToast(t(lang, 'toast.giftUpdated'));
     } catch (err) {
       hapticNotification('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save changes');
+      setErrorMsg(err instanceof Error ? err.message : t(lang, 'form.saveChangesError'));
     } finally {
       setBusy(false);
     }
@@ -191,10 +200,10 @@ export function GiftDetailSheet({
       setConfirmDeleteOpen(false);
       onDeleted(gift.id);
       onClose();
-      onToast('Gift deleted');
+      onToast(t(lang, 'toast.giftDeleted'));
     } catch (err) {
       hapticNotification('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete gift');
+      setErrorMsg(err instanceof Error ? err.message : t(lang, 'toast.deleteError'));
     } finally {
       setBusy(false);
     }
@@ -210,12 +219,12 @@ export function GiftDetailSheet({
       const updated = await mutateGiftClaim(gift.id, { action });
       hapticNotification('success');
       onUpdated(updated);
-      if (action === 'claim') onToast('Gift claimed secretly');
-      if (action === 'purchase') onToast('Marked as purchased');
-      if (action === 'release') onToast('Claim released');
+      if (action === 'claim') onToast(t(lang, 'toast.giftClaimed'));
+      if (action === 'purchase') onToast(t(lang, 'toast.giftPurchased'));
+      if (action === 'release') onToast(t(lang, 'toast.claimReleased'));
     } catch (err) {
       hapticNotification('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update claim');
+      setErrorMsg(err instanceof Error ? err.message : t(lang, 'toast.claimError'));
     } finally {
       setBusy(false);
     }
@@ -232,10 +241,10 @@ export function GiftDetailSheet({
       });
       hapticNotification('success');
       onUpdated(updated);
-      onToast('Secret note saved');
+      onToast(t(lang, 'toast.secretNoteSaved'));
     } catch (err) {
       hapticNotification('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save secret note');
+      setErrorMsg(err instanceof Error ? err.message : t(lang, 'toast.secretNoteError'));
     } finally {
       setBusy(false);
     }
@@ -253,10 +262,10 @@ export function GiftDetailSheet({
       setConfirmGivenOpen(false);
       onGiven(gift.id);
       onClose();
-      onToast('Marked as given!');
+      onToast(t(lang, 'toast.giftGiven'));
     } catch (err) {
       hapticNotification('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to mark as given');
+      setErrorMsg(err instanceof Error ? err.message : t(lang, 'toast.givenError'));
     } finally {
       setBusy(false);
     }
@@ -276,14 +285,15 @@ export function GiftDetailSheet({
     : undefined;
   const partnerClaimerLabel = partnerClaimer
     ? getPartnerLabel(partnerClaimer, partnerLabels)
-    : 'Partner';
+    : t(lang, 'common.partner');
 
   return (
     <>
       <ModalDialog
         open={gift !== null}
         onClose={onClose}
-        title={editing ? 'Edit Gift' : gift.title}
+        title={editing ? t(lang, 'form.editGiftTitle') : gift.title}
+        lang={lang}
         variant="sheet"
         headerExtra={
           !editing && (
@@ -292,7 +302,7 @@ export function GiftDetailSheet({
               className="btn btn--ghost btn--sm"
               onClick={() => setEditing(true)}
             >
-              ✏️ Edit
+              ✏️ {t(lang, 'detail.edit')}
             </button>
           )
         }
@@ -306,11 +316,15 @@ export function GiftDetailSheet({
         {!editing ? (
           <div className="detail-stack">
             {photos.length > 0 && (
-              <div className="carousel" aria-label="Gift photos">
+              <div className="carousel" aria-label={t(lang, 'detail.photosLabel')}>
                 <div className="carousel__frame">
                   <img
                     src={photos[clampedSlide].url}
-                    alt={`${gift.title} (${clampedSlide + 1} of ${photos.length})`}
+                    alt={t(lang, 'detail.photoAlt', {
+                      title: gift.title,
+                      current: clampedSlide + 1,
+                      total: photos.length,
+                    })}
                     className="carousel__img"
                   />
                   {photos.length > 1 && (
@@ -318,7 +332,7 @@ export function GiftDetailSheet({
                       <button
                         type="button"
                         className="carousel__nav carousel__nav--prev"
-                        aria-label="Previous photo"
+                        aria-label={t(lang, 'detail.prevPhoto')}
                         disabled={clampedSlide === 0}
                         onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}
                       >
@@ -327,7 +341,7 @@ export function GiftDetailSheet({
                       <button
                         type="button"
                         className="carousel__nav carousel__nav--next"
-                        aria-label="Next photo"
+                        aria-label={t(lang, 'detail.nextPhoto')}
                         disabled={clampedSlide === photos.length - 1}
                         onClick={() =>
                           setSlideIndex((i) => Math.min(photos.length - 1, i + 1))
@@ -344,7 +358,7 @@ export function GiftDetailSheet({
                       <button
                         key={photo.id}
                         type="button"
-                        aria-label={`View photo ${idx + 1}`}
+                        aria-label={t(lang, 'detail.viewPhoto', { index: idx + 1 })}
                         className={`carousel__dot${idx === clampedSlide ? ' is-active' : ''}`}
                         onClick={() => setSlideIndex(idx)}
                       />
@@ -357,15 +371,17 @@ export function GiftDetailSheet({
             <div className="detail-badges">
               <span className="badge">{ownerLabel}</span>
               <span className="badge badge--price">
-                💰 {formatPrice(gift.price_minor, gift.currency, defaultCurrency)}
+                💰 {formatPrice(gift.price_minor, gift.currency, defaultCurrency, lang)}
               </span>
               {gift.visibility === 'secret' && (
                 <span className="badge badge--secret">
-                  🤫 Hidden from {secretPartnerName}
+                  🤫 {t(lang, 'gift.hiddenFrom', { name: secretPartnerName })}
                 </span>
               )}
               {gift.media.length > 0 && photos.length === 0 && (
-                <span className="badge">📎 {gift.media.length} attachment</span>
+                <span className="badge">
+                  📎 {t(lang, 'gift.attachmentsCount', { count: gift.media.length })}
+                </span>
               )}
             </div>
 
@@ -376,22 +392,22 @@ export function GiftDetailSheet({
                 onClick={() => openExternalLink(gift.url!)}
               >
                 <span>🔗 {formatUrlHost(gift.url)}</span>
-                <span className="link-card__cta">Open ↗</span>
+                <span className="link-card__cta">{t(lang, 'detail.openLink')}</span>
               </button>
             )}
 
             {gift.notes !== null && (
               <div className="detail-notes">
-                <div className="detail-section-label">Notes</div>
+                <div className="detail-section-label">{t(lang, 'detail.notes')}</div>
                 <p className="detail-notes__text">{gift.notes}</p>
               </div>
             )}
 
             <div className="detail-section">
-              <div className="detail-section-label">Priority</div>
+              <div className="detail-section-label">{t(lang, 'detail.priority')}</div>
               <div className="priority-grid">
                 {PRIORITIES.map((p) => {
-                  const meta = getPriorityMeta(p);
+                  const meta = getPriorityMeta(p, lang);
                   const active = gift.priority === p;
                   return (
                     <button
@@ -415,22 +431,20 @@ export function GiftDetailSheet({
             <div className="secret-box">
               {!gift.canClaim ? (
                 <>
-                  <div className="secret-box__title">🤫 Your Wishlist Item</div>
-                  <p className="secret-box__desc">
-                    Claim status is hidden so surprises stay secret.
-                  </p>
+                  <div className="secret-box__title">🤫 {t(lang, 'detail.yourWishlistTitle')}</div>
+                  <p className="secret-box__desc">{t(lang, 'detail.yourWishlistDesc')}</p>
                 </>
               ) : (
                 <>
-                  <div className="secret-box__title">🛍️ Secret Shop</div>
+                  <div className="secret-box__title">🛍️ {t(lang, 'detail.secretShopTitle')}</div>
                   {gift.owner_type === 'shared' && (
                     <p className="secret-box__notice">
-                      💑 Shared gift: claim status is visible to both partners to prevent duplicate purchases.
+                      💑 {t(lang, 'detail.sharedNotice')}
                     </p>
                   )}
 
                   {gift.status === 'gifted' ? (
-                    <p className="secret-box__desc">🎁 Marked as given.</p>
+                    <p className="secret-box__desc">🎁 {t(lang, 'detail.markedAsGiven')}</p>
                   ) : gift.claim === null || gift.claim === undefined ? (
                     <div className="secret-actions">
                       <button
@@ -439,7 +453,7 @@ export function GiftDetailSheet({
                         className="btn btn--primary"
                         onClick={() => handleClaimAction('claim')}
                       >
-                        👀 Claim
+                        👀 {t(lang, 'detail.claim')}
                       </button>
                       <button
                         type="button"
@@ -447,15 +461,15 @@ export function GiftDetailSheet({
                         className="btn btn--secondary"
                         onClick={() => handleClaimAction('purchase')}
                       >
-                        🛍️ Mark Purchased
+                        🛍️ {t(lang, 'detail.markPurchased')}
                       </button>
                     </div>
                   ) : claimedByMe ? (
                     <div className="secret-claimed-panel">
                       <div className="secret-status-pill">
                         {gift.claim.state === 'purchased'
-                          ? '🛍️ Purchased by you'
-                          : '👀 Claimed by you'}
+                          ? `🛍️ ${t(lang, 'detail.purchasedByYou')}`
+                          : `👀 ${t(lang, 'detail.claimedByYou')}`}
                       </div>
                       <div className="secret-actions">
                         {gift.claim.state === 'claimed' && (
@@ -465,7 +479,7 @@ export function GiftDetailSheet({
                             className="btn btn--primary"
                             onClick={() => handleClaimAction('purchase')}
                           >
-                            🛍️ Mark Purchased
+                            🛍️ {t(lang, 'detail.markPurchased')}
                           </button>
                         )}
                         <button
@@ -474,7 +488,7 @@ export function GiftDetailSheet({
                           className="btn btn--secondary"
                           onClick={() => setConfirmGivenOpen(true)}
                         >
-                          🎁 Mark Given
+                          🎁 {t(lang, 'detail.markGiven')}
                         </button>
                         <button
                           type="button"
@@ -482,19 +496,19 @@ export function GiftDetailSheet({
                           className="btn btn--ghost"
                           onClick={() => handleClaimAction('release')}
                         >
-                          ↩️ Release
+                          ↩️ {t(lang, 'detail.release')}
                         </button>
                       </div>
 
                       <form className="secret-note-form" onSubmit={handleSaveSecretNote}>
                         <label htmlFor="secret-note-input">
-                          📝 Private Buyer Note (visible only to you)
+                          📝 {t(lang, 'detail.secretNoteLabel')}
                         </label>
                         <textarea
                           id="secret-note-input"
                           rows={2}
                           maxLength={1000}
-                          placeholder="Store, promo code, hiding spot..."
+                          placeholder={t(lang, 'detail.secretNotePlaceholder')}
                           value={secretNoteDraft}
                           onInput={(e) => setSecretNoteDraft(e.currentTarget.value)}
                         />
@@ -503,14 +517,15 @@ export function GiftDetailSheet({
                           disabled={busy}
                           className="btn btn--secondary btn--sm"
                         >
-                          Save Secret Note
+                          {t(lang, 'detail.saveSecretNote')}
                         </button>
                       </form>
                     </div>
                   ) : (
                     <p className="secret-box__desc">
-                      {gift.claim.state === 'purchased' ? '🛍️ Purchased' : '👀 Claimed'} by{' '}
-                      <strong>{partnerClaimerLabel}</strong>.
+                      {gift.claim.state === 'purchased'
+                        ? `🛍️ ${t(lang, 'detail.purchasedByPartner', { name: partnerClaimerLabel })}`
+                        : `👀 ${t(lang, 'detail.claimedByPartner', { name: partnerClaimerLabel })}`}
                     </p>
                   )}
                 </>
@@ -524,16 +539,16 @@ export function GiftDetailSheet({
                 disabled={busy}
                 onClick={() => setConfirmDeleteOpen(true)}
               >
-                🗑️ Delete Gift
+                🗑️ {t(lang, 'detail.deleteGift')}
               </button>
             </div>
           </div>
         ) : (
           <form ref={editFormRef} className="stack-form" onSubmit={handleSaveEdit} noValidate>
             <div className="field">
-              <label htmlFor="edit-title">Title *</label>
+              <label htmlFor="edit-title">{t(lang, 'form.titleLabel')}</label>
               <span id="edit-title-hint" className="hint">
-                Required gift name (up to 200 characters)
+                {t(lang, 'form.titleHintEdit')}
               </span>
               <input
                 id="edit-title"
@@ -546,22 +561,22 @@ export function GiftDetailSheet({
                 onInput={(e) => setEditTitle(e.currentTarget.value)}
               />
               <div id="edit-title-error" className="error-msg">
-                <span role="img" aria-label="Error">
+                <span role="img" aria-label={t(lang, 'common.error')}>
                   ❌
                 </span>{' '}
-                Enter a gift title (1–200 characters).
+                {t(lang, 'form.titleError')}
               </div>
             </div>
 
             <div className="field">
-              <span className="field__label">Owner</span>
+              <span className="field__label">{t(lang, 'form.ownerLabel')}</span>
               <div className="segmented-tabs">
                 <button
                   type="button"
                   className={`segmented-tab${editOwner === 'mine' ? ' is-active' : ''}`}
                   onClick={() => setEditOwner('mine')}
                 >
-                  👤 Mine
+                  👤 {t(lang, 'owner.mine')}
                 </button>
                 <button
                   type="button"
@@ -576,16 +591,16 @@ export function GiftDetailSheet({
                   className={`segmented-tab${editOwner === 'shared' ? ' is-active' : ''}`}
                   onClick={() => setEditOwner('shared')}
                 >
-                  💑 Shared
+                  💑 {t(lang, 'owner.shared')}
                 </button>
               </div>
             </div>
 
             <div className="field-row">
               <div className="field field--grow">
-                <label htmlFor="edit-price">Price</label>
+                <label htmlFor="edit-price">{t(lang, 'form.priceLabel')}</label>
                 <span id="edit-price-hint" className="hint">
-                  Leave empty to clear price
+                  {t(lang, 'form.priceHintEdit')}
                 </span>
                 <input
                   id="edit-price"
@@ -599,15 +614,15 @@ export function GiftDetailSheet({
                   onInput={(e) => setEditPrice(e.currentTarget.value)}
                 />
                 <div id="edit-price-error" className="error-msg">
-                  <span role="img" aria-label="Error">
+                  <span role="img" aria-label={t(lang, 'common.error')}>
                     ❌
                   </span>{' '}
-                  Enter a non-negative price.
+                  {t(lang, 'form.priceErrorEdit')}
                 </div>
               </div>
 
               <div className="field field--currency">
-                <label htmlFor="edit-currency">Currency</label>
+                <label htmlFor="edit-currency">{t(lang, 'form.currencyLabel')}</label>
                 <span className="hint" aria-hidden="true">
                   ISO
                 </span>
@@ -626,9 +641,9 @@ export function GiftDetailSheet({
             </div>
 
             <div className="field">
-              <label htmlFor="edit-url">Link</label>
+              <label htmlFor="edit-url">{t(lang, 'form.linkLabel')}</label>
               <span id="edit-url-hint" className="hint">
-                Must start with https:// or http://
+                {t(lang, 'form.linkHint')}
               </span>
               <input
                 id="edit-url"
@@ -639,17 +654,17 @@ export function GiftDetailSheet({
                 onInput={(e) => setEditUrl(e.currentTarget.value)}
               />
               <div id="edit-url-error" className="error-msg">
-                <span role="img" aria-label="Error">
+                <span role="img" aria-label={t(lang, 'common.error')}>
                   ❌
                 </span>{' '}
-                Enter a valid URL starting with https:// or http://.
+                {t(lang, 'form.linkError')}
               </div>
             </div>
 
             <div className="field">
-              <label htmlFor="edit-notes">Notes</label>
+              <label htmlFor="edit-notes">{t(lang, 'form.notesLabel')}</label>
               <span id="edit-notes-hint" className="hint">
-                Size, color, store, or details
+                {t(lang, 'form.notesHintEdit')}
               </span>
               <textarea
                 id="edit-notes"
@@ -668,10 +683,10 @@ export function GiftDetailSheet({
                 disabled={busy}
                 onClick={() => setEditing(false)}
               >
-                Cancel
+                {t(lang, 'common.cancel')}
               </button>
               <button type="submit" className="btn btn--primary" disabled={busy}>
-                {busy ? 'Saving...' : 'Save Changes'}
+                {busy ? t(lang, 'common.saving') : t(lang, 'form.saveChanges')}
               </button>
             </div>
           </form>
@@ -681,13 +696,12 @@ export function GiftDetailSheet({
       <ModalDialog
         open={confirmDeleteOpen}
         onClose={() => setConfirmDeleteOpen(false)}
-        title="Delete Gift?"
+        title={t(lang, 'detail.deleteTitle')}
+        lang={lang}
         variant="modal"
       >
         <div className="confirm-stack">
-          <p>
-            Permanently delete <strong>{gift.title}</strong> from the gift list?
-          </p>
+          <p>{t(lang, 'detail.deleteConfirm', { title: gift.title })}</p>
           <div className="form-actions">
             <button
               type="button"
@@ -695,7 +709,7 @@ export function GiftDetailSheet({
               disabled={busy}
               onClick={() => setConfirmDeleteOpen(false)}
             >
-              Cancel
+              {t(lang, 'common.cancel')}
             </button>
             <button
               type="button"
@@ -703,7 +717,7 @@ export function GiftDetailSheet({
               disabled={busy}
               onClick={handleConfirmDelete}
             >
-              {busy ? 'Deleting...' : 'Confirm Delete'}
+              {busy ? t(lang, 'common.deleting') : t(lang, 'detail.confirmDelete')}
             </button>
           </div>
         </div>
@@ -712,20 +726,19 @@ export function GiftDetailSheet({
       <ModalDialog
         open={confirmGivenOpen}
         onClose={() => setConfirmGivenOpen(false)}
-        title="Mark as Given?"
+        title={t(lang, 'detail.givenTitle')}
+        lang={lang}
         variant="modal"
       >
         <div className="confirm-stack">
-          <p>
-            Move <strong>{gift.title}</strong> to gifted history? Your private buyer note will never be shared.
-          </p>
+          <p>{t(lang, 'detail.givenConfirm', { title: gift.title })}</p>
           <div className="field">
-            <label htmlFor="reaction-note-input">Optional public reaction note</label>
+            <label htmlFor="reaction-note-input">{t(lang, 'detail.reactionNoteLabel')}</label>
             <input
               id="reaction-note-input"
               type="text"
               maxLength={500}
-              placeholder="e.g. Loved it!"
+              placeholder={t(lang, 'detail.reactionNotePlaceholder')}
               value={reactionNote}
               onInput={(e) => setReactionNote(e.currentTarget.value)}
             />
@@ -737,7 +750,7 @@ export function GiftDetailSheet({
               disabled={busy}
               onClick={() => setConfirmGivenOpen(false)}
             >
-              Cancel
+              {t(lang, 'common.cancel')}
             </button>
             <button
               type="button"
@@ -745,7 +758,7 @@ export function GiftDetailSheet({
               disabled={busy}
               onClick={handleConfirmGiven}
             >
-              {busy ? 'Saving...' : '🎁 Confirm Given'}
+              {busy ? t(lang, 'common.saving') : `🎁 ${t(lang, 'detail.confirmGiven')}`}
             </button>
           </div>
         </div>

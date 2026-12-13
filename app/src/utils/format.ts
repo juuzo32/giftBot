@@ -1,4 +1,5 @@
-import type { GiftItem, Priority, SortMode, UserInfo } from '../types.ts';
+import { t } from '../i18n.ts';
+import type { AppLanguage, GiftItem, Priority, SortMode, UserInfo } from '../types.ts';
 
 export interface PriorityMeta {
   priority: Priority;
@@ -6,24 +7,36 @@ export interface PriorityMeta {
   label: string;
 }
 
-const PRIORITY_META: Readonly<Record<Priority, PriorityMeta>> = {
-  1: { priority: 1, emoji: '🔥', label: 'Must-Have' },
-  2: { priority: 2, emoji: '⭐', label: 'High' },
-  3: { priority: 3, emoji: '💡', label: 'Medium' },
-  4: { priority: 4, emoji: '🧊', label: 'Someday' },
+const PRIORITY_EMOJI: Readonly<Record<Priority, string>> = {
+  1: '🔥',
+  2: '⭐',
+  3: '💡',
+  4: '🧊',
 };
 
-export function getPriorityMeta(priority: Priority): PriorityMeta {
-  return PRIORITY_META[priority];
+const PRIORITY_KEY: Readonly<Record<Priority, 'priority.1' | 'priority.2' | 'priority.3' | 'priority.4'>> = {
+  1: 'priority.1',
+  2: 'priority.2',
+  3: 'priority.3',
+  4: 'priority.4',
+};
+
+export function getPriorityMeta(priority: Priority, lang: AppLanguage = 'en'): PriorityMeta {
+  return {
+    priority,
+    emoji: PRIORITY_EMOJI[priority],
+    label: t(lang, PRIORITY_KEY[priority]),
+  };
 }
 
 export function formatPrice(
   priceMinor: number | null,
   currency: string | null,
   fallbackCurrency = 'MDL',
+  lang: AppLanguage = 'en',
 ): string {
   if (priceMinor === null) {
-    return 'No price';
+    return t(lang, 'common.noPrice');
   }
   const code = (currency ?? fallbackCurrency).trim().toUpperCase();
   const major = priceMinor / 100;
@@ -59,9 +72,10 @@ export function resolveOwnerLabel(
   currentUserId: number,
   users: ReadonlyArray<Pick<UserInfo, 'user_id' | 'display_name'>>,
   partnerLabels: Readonly<Record<string, string>>,
+  lang: AppLanguage = 'en',
 ): string {
   if (gift.owner_type === 'shared') {
-    return '💑 Shared';
+    return `💑 ${t(lang, 'owner.shared')}`;
   }
   if (gift.owner_user_id === currentUserId) {
     const me = users.find((u) => u.user_id === currentUserId);
@@ -69,7 +83,7 @@ export function resolveOwnerLabel(
     if (custom && custom.trim().length > 0) {
       return `👤 ${custom.trim()}`;
     }
-    return me ? `👤 ${me.display_name}` : '👤 Mine';
+    return me ? `👤 ${me.display_name}` : `👤 ${t(lang, 'owner.mine')}`;
   }
   if (gift.owner_user_id !== null) {
     const owner = users.find((u) => u.user_id === gift.owner_user_id);
@@ -80,9 +94,9 @@ export function resolveOwnerLabel(
     if (custom && custom.trim().length > 0) {
       return `👤 ${custom.trim()}`;
     }
-    return `👤 Partner`;
+    return `👤 ${t(lang, 'owner.partner')}`;
   }
-  return '👤 Personal';
+  return `👤 ${t(lang, 'owner.personal')}`;
 }
 
 export function formatUrlHost(rawUrl: string): string {
@@ -94,12 +108,19 @@ export function formatUrlHost(rawUrl: string): string {
   }
 }
 
-export const SORT_OPTIONS: ReadonlyArray<{ value: SortMode; label: string }> = [
-  { value: 'priority', label: 'Priority' },
-  { value: 'price_asc', label: 'Price ↑' },
-  { value: 'price_desc', label: 'Price ↓' },
-  { value: 'newest', label: 'Newest' },
-];
+export function getSortOptions(
+  lang: AppLanguage = 'en',
+): ReadonlyArray<{ value: SortMode; label: string }> {
+  return [
+    { value: 'priority', label: t(lang, 'sort.priority') },
+    { value: 'price_asc', label: t(lang, 'sort.priceAsc') },
+    { value: 'price_desc', label: t(lang, 'sort.priceDesc') },
+    { value: 'newest', label: t(lang, 'sort.newest') },
+  ];
+}
+
+export const SORT_OPTIONS: ReadonlyArray<{ value: SortMode; label: string }> =
+  getSortOptions('en');
 
 export function formatCurrencyTotalsMap(totals: Readonly<Record<string, number>>): string {
   const entries = Object.entries(totals).filter(([, minor]) => minor > 0);
@@ -137,4 +158,46 @@ export function computeClaimedTotals(
   }
 
   return { plannedByCurrency, spentByCurrency, combinedByCurrency };
+}
+
+function parsePositiveSafeInt(raw: string): number | null {
+  if (!/^[1-9]\d*$/.test(raw)) {
+    return null;
+  }
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parseGiftStartParam(raw: string | null | undefined): number | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('gift_')) {
+    return null;
+  }
+  return parsePositiveSafeInt(trimmed.slice('gift_'.length));
+}
+
+export function parseDeepLinkedGiftId(
+  search: string,
+  startParam?: string | null,
+): number | null {
+  const fromStartParam = parseGiftStartParam(startParam);
+  if (fromStartParam !== null) {
+    return fromStartParam;
+  }
+
+  const params = new URLSearchParams(search);
+  const fromQueryStartParam = parseGiftStartParam(params.get('tgWebAppStartParam'));
+  if (fromQueryStartParam !== null) {
+    return fromQueryStartParam;
+  }
+
+  const giftParam = params.get('gift');
+  if (giftParam !== null) {
+    return parsePositiveSafeInt(giftParam.trim());
+  }
+
+  return null;
 }
