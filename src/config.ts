@@ -4,7 +4,7 @@ import type { AppConfig, Env } from './types.ts';
 const DEFAULT_CURRENCY_FALLBACK = 'MDL';
 const DEFAULT_TIMEZONE_FALLBACK = 'Europe/Chisinau';
 const DEFAULT_MINI_APP_URL_FALLBACK = 'https://giftbot.juuzo32.workers.dev/app';
-const DEFAULT_MINI_APP_SHORT_NAME_FALLBACK = 'app';
+const DEFAULT_MINI_APP_SHORT_NAME_FALLBACK = 'GiftsForMe';
 const WEBHOOK_SECRET_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 const TELEGRAM_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
 const ISO_CURRENCY_PATTERN = /^[A-Z]{3}$/;
