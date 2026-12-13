@@ -10,11 +10,9 @@ import {
   hapticNotification,
   hapticSelection,
   openExternalLink,
-  openTelegramUrl,
 } from '../telegram.ts';
 import type {
   GiftItem,
-  MiniAppMode,
   Priority,
   UserInfo,
 } from '../types.ts';
@@ -32,8 +30,6 @@ import { ModalDialog } from './ModalDialog.tsx';
 export interface GiftDetailSheetProps {
   gift: GiftItem | null;
   onClose: () => void;
-  mode: MiniAppMode;
-  botUsername: string;
   currentUserId: number;
   partner: UserInfo | null;
   users: UserInfo[];
@@ -60,8 +56,6 @@ function resolveGiftOwnerKey(
 export function GiftDetailSheet({
   gift,
   onClose,
-  mode,
-  botUsername,
   currentUserId,
   partner,
   users,
@@ -126,6 +120,13 @@ export function GiftDetailSheet({
   const partnerName = partner
     ? getPartnerLabel(partner, partnerLabels)
     : 'Partner (not joined yet)';
+  const secretPartner =
+    gift.owner_user_id !== null
+      ? users.find((u) => u.user_id === gift.owner_user_id)
+      : partner ?? undefined;
+  const secretPartnerName = secretPartner
+    ? getPartnerLabel(secretPartner, partnerLabels)
+    : 'Partner';
 
   const handlePriorityTap = async (nextPriority: Priority) => {
     if (busy || gift.priority === nextPriority) {
@@ -137,7 +138,8 @@ export function GiftDetailSheet({
     try {
       const updated = await updateGift(gift.id, { priority: nextPriority });
       onUpdated(updated);
-      onToast(`Priority set to ${getPriorityMeta(nextPriority).shortLabel}`);
+      const nextMeta = getPriorityMeta(nextPriority);
+      onToast(`Priority set to ${nextMeta.emoji} ${nextMeta.label}`);
     } catch (err) {
       hapticNotification('error');
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update priority');
@@ -357,6 +359,11 @@ export function GiftDetailSheet({
               <span className="badge badge--price">
                 💰 {formatPrice(gift.price_minor, gift.currency, defaultCurrency)}
               </span>
+              {gift.visibility === 'secret' && (
+                <span className="badge badge--secret">
+                  🤫 Hidden from {secretPartnerName}
+                </span>
+              )}
               {gift.media.length > 0 && photos.length === 0 && (
                 <span className="badge">📎 {gift.media.length} attachment</span>
               )}
@@ -393,9 +400,11 @@ export function GiftDetailSheet({
                       disabled={busy}
                       className={`chip${active ? ' is-active' : ''}`}
                       aria-pressed={active}
+                      aria-label={meta.label}
+                      title={meta.label}
                       onClick={() => handlePriorityTap(p)}
                     >
-                      {meta.emoji} {meta.shortLabel}
+                      {meta.emoji}
                     </button>
                   );
                 })}
@@ -404,27 +413,11 @@ export function GiftDetailSheet({
 
             {/* Server-enforced Secret Shop section */}
             <div className="secret-box">
-              {mode === 'group' ? (
-                <>
-                  <div className="secret-box__title">🔒 Secret Claiming</div>
-                  <p className="secret-box__desc">
-                    Claim status is hidden in group mode so surprises never get spoiled.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn--primary btn--full"
-                    onClick={() =>
-                      openTelegramUrl(`https://t.me/${botUsername}?start=item_${gift.id}`)
-                    }
-                  >
-                    🔒 Open in Private DM to Claim
-                  </button>
-                </>
-              ) : !gift.canClaim ? (
+              {!gift.canClaim ? (
                 <>
                   <div className="secret-box__title">🤫 Your Wishlist Item</div>
                   <p className="secret-box__desc">
-                    Claim status is hidden on your own items so surprises stay secret.
+                    Claim status is hidden so surprises stay secret.
                   </p>
                 </>
               ) : (
@@ -432,7 +425,7 @@ export function GiftDetailSheet({
                   <div className="secret-box__title">🛍️ Secret Shop</div>
                   {gift.owner_type === 'shared' && (
                     <p className="secret-box__notice">
-                      💑 Shared gift: claim status is visible to both partners in DM to prevent duplicate purchases.
+                      💑 Shared gift: claim status is visible to both partners to prevent duplicate purchases.
                     </p>
                   )}
 

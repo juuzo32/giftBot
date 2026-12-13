@@ -3,9 +3,14 @@ import {
   signMediaUrl,
   verifyInitData,
   verifyMediaSignature,
-  type MiniAppMode,
   type VerifiedMiniAppAuth,
 } from './auth.ts';
+import {
+  EXTERNAL_MEDIA_PREFIX,
+  buildExternalMediaInput,
+  extractLinkPreviewImage,
+  isPublicHttpUrl,
+} from './linkPreview.ts';
 import { normalizeUrl, parsePriceInput } from '../bot/format.ts';
 import type {
   AppConfig,
@@ -13,6 +18,7 @@ import type {
   DmGiftView,
   GiftClaimRow,
   GiftMediaRow,
+  GiftVisibility,
   GiftWithMedia,
   GroupSettingsRow,
   ListOwnerFilter,
@@ -193,7 +199,6 @@ function isOwnGift(gift: Pick<GiftWithMedia, 'owner_type' | 'owner_user_id'>, us
 
 async function serializeGiftForResponse(
   gift: GiftWithMedia,
-  mode: MiniAppMode,
   requesterUserId: number,
   claimOrNull: GiftClaimRow | null,
   secret: string,
@@ -221,8 +226,8 @@ async function serializeGiftForResponse(
   };
 
   // Server-enforced spoiler boundary:
-  // Group mode and requester's own wishlist items NEVER include a `claim` key.
-  if (mode !== 'dm' || isOwnGift(gift, requesterUserId)) {
+  // Requester's own wishlist items NEVER include a `claim` key.
+  if (isOwnGift(gift, requesterUserId)) {
     return base;
   }
 
@@ -289,6 +294,59 @@ async function handleMediaProxy(
   const media = await repos.gifts.getMediaById(mediaId);
   if (media === null) {
     return errorJson(404, 'Media not found');
+  }
+
+  if (media.file_id.startsWith(EXTERNAL_MEDIA_PREFIX)) {
+    const externalRawUrl = media.file_id.slice(EXTERNAL_MEDIA_PREFIX.length);
+    const validatedUrl = isPublicHttpUrl(externalRawUrl);
+    if (validatedUrl === null) {
+      return errorJson(403, 'Blocked external media URL');
+    }
+
+    let externalRes: Response;
+    try {
+      externalRes = await fetchFn(validatedUrl.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(5000),
+        headers: {
+          'user-agent':
+            'Mozilla/5.0 (compatible; GiftBot/1.0; +https://core.telegram.org/bots/webapps)',
+          accept: 'image/*,*/*;q=0.5',
+        },
+      });
+    } catch (err) {
+      console.error('[giftbot] External preview media fetch error:', err);
+      return errorJson(502, 'Failed to download external preview image');
+    }
+
+    if (!externalRes.ok) {
+      return errorJson(502, `External preview image returned HTTP ${externalRes.status}`);
+    }
+
+    if (externalRes.url && externalRes.url.length > 0 && isPublicHttpUrl(externalRes.url) === null) {
+      return errorJson(403, 'Blocked external media redirect');
+    }
+
+    const externalContentType = (externalRes.headers.get('content-type') ?? '').trim();
+    if (!externalContentType.toLowerCase().startsWith('image/')) {
+      return errorJson(502, 'External media URL did not return an image');
+    }
+
+    const headers = new Headers({
+      'content-type': externalContentType,
+      'cache-control': 'private, max-age=900',
+      'x-content-type-options': 'nosniff',
+    });
+    const contentLength = externalRes.headers.get('content-length');
+    if (contentLength !== null) {
+      headers.set('content-length', contentLength);
+    }
+
+    return new Response(request.method === 'HEAD' ? null : externalRes.body, {
+      status: 200,
+      headers,
+    });
   }
 
   const getFileUrl = `https://api.telegram.org/bot${config.telegramBotToken}/getFile?file_id=${encodeURIComponent(media.file_id)}`;
@@ -705,15 +763,11 @@ export async function handleApiRequest(
     if (request.method === 'GET') {
       const scope = url.searchParams.get('scope') ?? 'gallery';
       if (scope === 'claimed') {
-        if (auth.mode !== 'dm') {
-          return errorJson(403, 'Claimed tracker is only available in Private DM');
-        }
         const claimedItems = await repos.claims.listClaimedByUser(requesterId);
         const serialized = await Promise.all(
           claimedItems.map((gift) =>
             serializeGiftForResponse(
               gift,
-              auth.mode,
               requesterId,
               gift.claim,
               config.webhookSecretToken,
@@ -771,7 +825,7 @@ export async function handleApiRequest(
 
       const searchQuery = (url.searchParams.get('q') ?? '').trim();
 
-      const pageResult = await repos.gifts.listGroupGifts({
+      const pageResult = await repos.gifts.listVisibleGifts(requesterId, {
         owner: resolvedOwner,
         priority,
         status: 'active',
@@ -785,26 +839,24 @@ export async function handleApiRequest(
       );
 
       // Server-side spoiler boundary:
-      // NEVER query repos.claims in group mode.
+      // ClaimsRepository only returns partner/shared/creator-secret gifts and strips partner secret_note;
+      // serializeGiftForResponse additionally guarantees requester's own wishlist items NEVER include `claim`.
       const claimByGiftId = new Map<number, GiftClaimRow | null>();
-      if (auth.mode === 'dm') {
-        const shoppable = await repos.claims.listShoppableGifts(requesterId, {
-          owner: 'all',
-          priority: null,
-          sort: 'priority',
-          page: 1,
-          pageSize: MAX_GALLERY_ITEMS,
-        });
-        for (const item of shoppable.items) {
-          claimByGiftId.set(item.id, item.claim);
-        }
+      const shoppable = await repos.claims.listShoppableGifts(requesterId, {
+        owner: 'all',
+        priority: null,
+        sort: 'priority',
+        page: 1,
+        pageSize: MAX_GALLERY_ITEMS,
+      });
+      for (const item of shoppable.items) {
+        claimByGiftId.set(item.id, item.claim);
       }
 
       const serialized = await Promise.all(
         filtered.map((gift) =>
           serializeGiftForResponse(
             gift,
-            auth.mode,
             requesterId,
             claimByGiftId.get(gift.id) ?? null,
             config.webhookSecretToken,
@@ -838,6 +890,17 @@ export async function handleApiRequest(
       const ownerRaw = body.owner ?? 'mine';
       if (ownerRaw !== 'mine' && ownerRaw !== 'partner' && ownerRaw !== 'shared') {
         return errorJson(400, 'owner must be one of: mine, partner, shared');
+      }
+
+      let visibility: GiftVisibility = 'group';
+      if (body.visibility !== undefined) {
+        if (body.visibility !== 'group' && body.visibility !== 'secret') {
+          return errorJson(400, 'visibility must be "group" or "secret"');
+        }
+        visibility = body.visibility;
+      }
+      if (visibility === 'secret' && ownerRaw !== 'partner') {
+        return errorJson(400, 'Secret gifts can only be created for your partner');
       }
 
       let ownerType: OwnerType = 'user';
@@ -911,22 +974,44 @@ export async function handleApiRequest(
         notes = trimmedNotes.length > 0 ? trimmedNotes : null;
       }
 
-      const { gift } = await repos.gifts.createGroupGift({
-        ownerType,
-        ownerUserId,
-        addedByUserId: requesterId,
-        title,
-        notes,
-        priority,
-        priceMinor: priceParsed.priceMinor,
-        currency: priceParsed.currency,
-        url: giftUrl,
-        normalizedUrl,
-      });
+      const previewImageUrl =
+        giftUrl !== null ? await extractLinkPreviewImage(giftUrl, fetchFn) : null;
+      const previewMedia =
+        previewImageUrl !== null ? [buildExternalMediaInput(previewImageUrl)] : undefined;
+
+      const gift =
+        visibility === 'secret'
+          ? await repos.gifts.createSecretGift({
+              ownerType,
+              ownerUserId,
+              addedByUserId: requesterId,
+              title,
+              notes,
+              priority,
+              priceMinor: priceParsed.priceMinor,
+              currency: priceParsed.currency,
+              url: giftUrl,
+              normalizedUrl,
+              media: previewMedia,
+            })
+          : (
+              await repos.gifts.createGroupGift({
+                ownerType,
+                ownerUserId,
+                addedByUserId: requesterId,
+                title,
+                notes,
+                priority,
+                priceMinor: priceParsed.priceMinor,
+                currency: priceParsed.currency,
+                url: giftUrl,
+                normalizedUrl,
+                media: previewMedia,
+              })
+            ).gift;
 
       const dto = await serializeGiftForResponse(
         gift,
-        auth.mode,
         requesterId,
         null,
         config.webhookSecretToken,
@@ -948,10 +1033,6 @@ export async function handleApiRequest(
     const action = giftActionMatch[2] ?? null;
 
     if (action === 'claim') {
-      if (auth.mode !== 'dm') {
-        return errorJson(403, 'Secret claim actions are only allowed in Private DM');
-      }
-
       if (request.method === 'DELETE') {
         const existing = await repos.claims.getDmGiftById(requesterId, giftId);
         if (existing === null) {
@@ -972,7 +1053,6 @@ export async function handleApiRequest(
           ok: true,
           gift: await serializeGiftForResponse(
             reloaded,
-            auth.mode,
             requesterId,
             reloaded.claim,
             config.webhookSecretToken,
@@ -1006,7 +1086,6 @@ export async function handleApiRequest(
             ok: true,
             gift: await serializeGiftForResponse(
               result.gift,
-              auth.mode,
               requesterId,
               result.gift.claim,
               config.webhookSecretToken,
@@ -1032,7 +1111,6 @@ export async function handleApiRequest(
             ok: true,
             gift: await serializeGiftForResponse(
               result.gift,
-              auth.mode,
               requesterId,
               result.gift.claim,
               config.webhookSecretToken,
@@ -1061,7 +1139,6 @@ export async function handleApiRequest(
             ok: true,
             gift: await serializeGiftForResponse(
               reloaded,
-              auth.mode,
               requesterId,
               reloaded.claim,
               config.webhookSecretToken,
@@ -1110,7 +1187,6 @@ export async function handleApiRequest(
             ok: true,
             gift: await serializeGiftForResponse(
               reloaded,
-              auth.mode,
               requesterId,
               reloaded.claim,
               config.webhookSecretToken,
@@ -1126,9 +1202,6 @@ export async function handleApiRequest(
     }
 
     if (action === 'given') {
-      if (auth.mode !== 'dm') {
-        return errorJson(403, 'Marking gifts as given is only allowed in Private DM');
-      }
       if (request.method !== 'POST') {
         return errorJson(405, 'Method not allowed');
       }
@@ -1170,7 +1243,6 @@ export async function handleApiRequest(
         ok: true,
         gift: await serializeGiftForResponse(
           givenGift,
-          auth.mode,
           requesterId,
           givenGift.claim,
           config.webhookSecretToken,
@@ -1181,12 +1253,12 @@ export async function handleApiRequest(
 
     // /api/gifts/:id (GET, PATCH, DELETE)
     if (request.method === 'GET') {
-      const gift = await repos.gifts.getGroupGiftById(giftId);
+      const gift = await repos.gifts.getVisibleGiftById(requesterId, giftId);
       if (gift === null) {
         return errorJson(404, 'Gift not found');
       }
       let claim: GiftClaimRow | null = null;
-      if (auth.mode === 'dm' && !isOwnGift(gift, requesterId)) {
+      if (!isOwnGift(gift, requesterId)) {
         const dmGift = await repos.claims.getDmGiftById(requesterId, giftId);
         claim = dmGift?.claim ?? null;
       }
@@ -1194,7 +1266,6 @@ export async function handleApiRequest(
         ok: true,
         gift: await serializeGiftForResponse(
           gift,
-          auth.mode,
           requesterId,
           claim,
           config.webhookSecretToken,
@@ -1208,6 +1279,11 @@ export async function handleApiRequest(
       if (!parsedBody.ok) {
         return parsedBody.response;
       }
+      const existing = await repos.gifts.getVisibleGiftById(requesterId, giftId);
+      if (existing === null) {
+        return errorJson(404, 'Gift not found');
+      }
+
       const body = parsedBody.data;
       const patch: UpdateGroupGiftInput = {};
 
@@ -1224,6 +1300,9 @@ export async function handleApiRequest(
 
       if ('owner' in body) {
         const ownerRaw = body.owner;
+        if (existing.visibility === 'secret' && ownerRaw !== 'partner') {
+          return errorJson(400, 'Secret gifts must remain assigned to your partner');
+        }
         if (ownerRaw === 'shared') {
           patch.ownerType = 'shared';
           patch.ownerUserId = null;
@@ -1323,13 +1402,29 @@ export async function handleApiRequest(
         }
       }
 
-      const updated = await repos.gifts.updateGroupGift(giftId, patch);
+      let updated = await repos.gifts.updateVisibleGift(requesterId, giftId, patch);
       if (updated === null) {
         return errorJson(404, 'Gift not found');
       }
 
+      const hasPhotoMedia = existing.media.some((m) => m.media_type === 'photo');
+      if (
+        patch.url !== undefined &&
+        patch.url !== null &&
+        patch.url !== existing.url &&
+        !hasPhotoMedia
+      ) {
+        const previewImageUrl = await extractLinkPreviewImage(patch.url, fetchFn);
+        if (previewImageUrl !== null) {
+          const mediaRows = await repos.gifts.attachVisibleMedia(requesterId, giftId, [
+            buildExternalMediaInput(previewImageUrl),
+          ]);
+          updated = { ...updated, media: mediaRows };
+        }
+      }
+
       let claim: GiftClaimRow | null = null;
-      if (auth.mode === 'dm' && !isOwnGift(updated, requesterId)) {
+      if (!isOwnGift(updated, requesterId)) {
         const dmGift = await repos.claims.getDmGiftById(requesterId, giftId);
         claim = dmGift?.claim ?? null;
       }
@@ -1338,7 +1433,6 @@ export async function handleApiRequest(
         ok: true,
         gift: await serializeGiftForResponse(
           updated,
-          auth.mode,
           requesterId,
           claim,
           config.webhookSecretToken,
@@ -1348,7 +1442,7 @@ export async function handleApiRequest(
     }
 
     if (request.method === 'DELETE') {
-      const deleted = await repos.gifts.deleteGroupGift(giftId);
+      const deleted = await repos.gifts.deleteVisibleGift(requesterId, giftId);
       if (!deleted) {
         return errorJson(404, 'Gift not found');
       }

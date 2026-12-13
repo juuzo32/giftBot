@@ -9,7 +9,7 @@ export const MEDIA_URL_TTL_SECONDS = 900;
 const HEX_64_RE = /^[0-9a-f]{64}$/i;
 const INTEGER_RE = /^-?\d+$/;
 
-export type MiniAppMode = 'group' | 'dm';
+export type MiniAppMode = 'unified';
 
 export interface VerifiedMiniAppUser {
   id: number;
@@ -96,11 +96,7 @@ function resolveMiniAppMode(params: URLSearchParams): {
   const chatType = params.get('chat_type');
   if (chatType !== null) {
     const normalized = chatType.trim().toLowerCase();
-    if (normalized === 'private' || normalized === 'sender') {
-      return { mode: 'dm', chatType: normalized };
-    }
-    // Fail-closed for group, supergroup, channel, or any unrecognized chat_type.
-    return { mode: 'group', chatType: normalized };
+    return { mode: 'unified', chatType: normalized.length > 0 ? normalized : null };
   }
 
   const rawChat = params.get('chat');
@@ -114,26 +110,14 @@ function resolveMiniAppMode(params: URLSearchParams): {
         typeof (parsed as { type: unknown }).type === 'string'
       ) {
         const parsedType = (parsed as { type: string }).type.trim().toLowerCase();
-        if (parsedType === 'private') {
-          return { mode: 'dm', chatType: parsedType };
-        }
-        return { mode: 'group', chatType: parsedType };
+        return { mode: 'unified', chatType: parsedType.length > 0 ? parsedType : null };
       }
     } catch {
-      return { mode: 'group', chatType: null };
+      return { mode: 'unified', chatType: null };
     }
-    return { mode: 'group', chatType: null };
   }
 
-  // Telegram DM Menu Button (setChatMenuButton) and private inline web_app buttons
-  // omit chat_type/chat and pass query_id instead.
-  const queryId = params.get('query_id');
-  if (queryId !== null && queryId.trim().length > 0) {
-    return { mode: 'dm', chatType: null };
-  }
-
-  // Default fail-closed to group mode so claim/secret views never leak unexpectedly.
-  return { mode: 'group', chatType: null };
+  return { mode: 'unified', chatType: null };
 }
 
 function parseTelegramUser(rawUser: string | null): VerifiedMiniAppUser | null {
@@ -184,7 +168,7 @@ function parseTelegramUser(rawUser: string | null): VerifiedMiniAppUser | null {
 /**
  * Cryptographically verifies Telegram Mini App `initData` (HMAC-SHA256 with
  * "WebAppData" key derivation), checks freshness and allowlist membership,
- * and derives the server-enforced surface mode (`group` vs `dm`).
+ * and returns unified mode with optional `chatType` metadata.
  */
 export async function verifyInitData(
   rawInitData: string,

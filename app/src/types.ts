@@ -3,10 +3,10 @@ export type OwnerType = 'user' | 'shared';
 export type GiftStatus = 'active' | 'gifted' | 'archived';
 export type ClaimState = 'claimed' | 'purchased';
 export type AutoCaptureMode = 'off' | 'prompt' | 'auto';
-export type MiniAppMode = 'group' | 'dm';
+export type MiniAppMode = 'unified' | 'dm' | 'group';
+export type GiftVisibility = 'group' | 'secret';
 
 export type OwnerFilter = 'all' | 'mine' | 'partner' | 'shared';
-export type BudgetFilter = 'all' | 'under_500' | '500_1500' | '1500_3000' | 'over_3000' | 'none';
 export type SortMode = 'priority' | 'price_asc' | 'price_desc' | 'newest';
 
 export interface MediaItem {
@@ -26,7 +26,7 @@ export interface GiftClaim {
 
 export interface GiftItem {
   id: number;
-  visibility: 'group' | 'secret';
+  visibility: GiftVisibility;
   owner_type: OwnerType;
   owner_user_id: number | null;
   added_by_user_id: number;

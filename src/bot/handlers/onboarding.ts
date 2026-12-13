@@ -55,7 +55,7 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
     }
 
     const sent = await ctx.reply(
-      '🎁 <b>Gift Gallery</b>\nOpen the Mini App to browse, filter, add, or edit gifts.',
+      '🎁 <b>Gift Gallery</b>\nOpen the Mini App to browse, filter, add, edit, or secretly claim gifts.',
       {
         parse_mode: 'HTML',
         reply_markup: kb,
@@ -172,7 +172,7 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       '',
       ...statusLines,
       '',
-      'Open the Gift Gallery below, or start Private DM once so secret claiming works.',
+      'Open the Gift Gallery below to browse wishlists, add ideas, and secretly claim gifts.',
     ];
 
     const kb = new InlineKeyboard()

@@ -1,6 +1,7 @@
 import type {
   CreateGroupGiftInput,
   CreateGroupGiftResult,
+  CreateSecretGiftInput,
   GiftMediaRow,
   GiftMessageRole,
   GiftMessageRow,
@@ -24,6 +25,9 @@ const GIFT_COLUMNS = `
 `;
 
 const MEDIA_COLUMNS = 'id, gift_id, file_id, file_unique_id, media_type, position';
+
+const VISIBLE_TO_REQUESTER_SQL =
+  "(visibility = 'group' OR (visibility = 'secret' AND added_by_user_id = ?))";
 
 const PLACEHOLDER_TITLE = 'photo gift';
 
@@ -201,6 +205,103 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
       ...row,
       media: mediaRes.results,
     };
+  }
+
+  async function getVisibleGiftById(
+    requesterUserId: number,
+    giftId: number,
+  ): Promise<GiftWithMedia | null> {
+    assertSafeInteger(requesterUserId, 'requesterUserId');
+    assertSafeInteger(giftId, 'giftId');
+
+    const row = await db
+      .prepare(
+        `SELECT ${GIFT_COLUMNS}
+         FROM gifts
+         WHERE id = ? AND ${VISIBLE_TO_REQUESTER_SQL}`,
+      )
+      .bind(giftId, requesterUserId)
+      .first<GiftRow>();
+
+    if (row === null) {
+      return null;
+    }
+
+    const mediaRes = await db
+      .prepare(
+        `SELECT ${MEDIA_COLUMNS}
+         FROM gift_media
+         WHERE gift_id = ?
+         ORDER BY position ASC, id ASC`,
+      )
+      .bind(giftId)
+      .all<GiftMediaRow>();
+
+    return {
+      ...row,
+      media: mediaRes.results,
+    };
+  }
+
+  async function createSecretGift(input: CreateSecretGiftInput): Promise<GiftWithMedia> {
+    if (input.ownerType !== 'user' || input.ownerUserId === null) {
+      throw new Error(
+        'createSecretGift requires ownerType "user" and a non-null partner ownerUserId',
+      );
+    }
+    assertSafeInteger(input.ownerUserId, 'ownerUserId');
+    assertSafeInteger(input.addedByUserId, 'addedByUserId');
+    if (input.ownerUserId === input.addedByUserId) {
+      throw new Error('createSecretGift requires ownerUserId to differ from addedByUserId');
+    }
+
+    const priority = input.priority ?? 3;
+    const notes = input.notes ?? null;
+    const priceMinor = input.priceMinor ?? null;
+    const currency = normalizeOptionalCurrency(input.currency);
+    const url = input.url ?? null;
+    const normalizedUrl = input.normalizedUrl ?? null;
+    const media = input.media ?? [];
+
+    const insertResult = await db
+      .prepare(
+        `INSERT INTO gifts (
+           visibility, owner_type, owner_user_id, added_by_user_id,
+           title, notes, priority, price_minor, currency,
+           url, normalized_url
+         ) VALUES (
+           'secret', 'user', ?, ?,
+           ?, ?, ?, ?, ?,
+           ?, ?
+         )`,
+      )
+      .bind(
+        input.ownerUserId,
+        input.addedByUserId,
+        input.title,
+        notes,
+        priority,
+        priceMinor,
+        currency,
+        url,
+        normalizedUrl,
+      )
+      .run();
+
+    const giftId = Number(insertResult.meta.last_row_id);
+    if (!Number.isSafeInteger(giftId) || giftId <= 0) {
+      throw new Error('Failed to obtain inserted secret gift ID from D1');
+    }
+
+    if (media.length > 0) {
+      await attachMediaInternal(giftId, media);
+    }
+
+    const gift = await getVisibleGiftById(input.addedByUserId, giftId);
+    if (gift === null) {
+      throw new Error(`Failed to reload newly created secret gift ${giftId}`);
+    }
+    return gift;
   }
 
   async function createGroupGift(input: CreateGroupGiftInput): Promise<CreateGroupGiftResult> {
@@ -443,6 +544,73 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
     };
   }
 
+  async function listVisibleGifts(
+    requesterUserId: number,
+    query?: ListGroupGiftsQuery,
+  ): Promise<PaginatedResult<GiftWithMedia>> {
+    assertSafeInteger(requesterUserId, 'requesterUserId');
+
+    const status = query?.status ?? 'active';
+    const owner = query?.owner ?? 'all';
+    const priority = query?.priority ?? null;
+    const sort = query?.sort ?? 'priority';
+    const page = Math.max(1, Math.trunc(query?.page ?? 1));
+    const pageSize = Math.max(1, Math.trunc(query?.pageSize ?? 5));
+
+    const whereClauses: string[] = [VISIBLE_TO_REQUESTER_SQL, 'status = ?'];
+    const whereParams: unknown[] = [requesterUserId, status];
+
+    if (owner === 'shared') {
+      whereClauses.push("owner_type = 'shared'");
+    } else if (typeof owner === 'number') {
+      assertSafeInteger(owner, 'query.owner');
+      whereClauses.push("owner_type = 'user' AND owner_user_id = ?");
+      whereParams.push(owner);
+    }
+
+    if (priority !== null) {
+      whereClauses.push('priority = ?');
+      whereParams.push(priority);
+    }
+
+    const whereSql = whereClauses.join(' AND ');
+    const orderBySql = resolveSortClause(sort);
+
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) AS total FROM gifts WHERE ${whereSql}`)
+      .bind(...whereParams)
+      .first<{ total: number }>();
+
+    if (countRow === null) {
+      throw new Error('Failed to count visible gifts');
+    }
+
+    const total = Number(countRow.total);
+    const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+    const offset = (page - 1) * pageSize;
+
+    const rowsRes = await db
+      .prepare(
+        `SELECT ${GIFT_COLUMNS}
+         FROM gifts
+         WHERE ${whereSql}
+         ORDER BY ${orderBySql}
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...whereParams, pageSize, offset)
+      .all<GiftRow>();
+
+    const items = await hydrateGifts(db, rowsRes.results);
+
+    return {
+      items,
+      total,
+      page,
+      pageSize,
+      totalPages,
+    };
+  }
+
   async function updateGroupGift(
     giftId: number,
     patch: UpdateGroupGiftInput,
@@ -516,12 +684,121 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
     return getGroupGiftById(giftId);
   }
 
+  async function updateVisibleGift(
+    requesterUserId: number,
+    giftId: number,
+    patch: UpdateGroupGiftInput,
+  ): Promise<GiftWithMedia | null> {
+    assertSafeInteger(requesterUserId, 'requesterUserId');
+    assertSafeInteger(giftId, 'giftId');
+
+    const existing = await getVisibleGiftById(requesterUserId, giftId);
+    if (existing === null) {
+      return null;
+    }
+
+    if (existing.visibility === 'secret') {
+      const nextOwnerType = patch.ownerType ?? existing.owner_type;
+      const nextOwnerUserId =
+        patch.ownerUserId !== undefined
+          ? patch.ownerUserId
+          : patch.ownerType === 'shared'
+            ? null
+            : existing.owner_user_id;
+      if (
+        nextOwnerType !== 'user' ||
+        nextOwnerUserId === null ||
+        nextOwnerUserId === existing.added_by_user_id
+      ) {
+        throw new Error('Secret gift owner must remain the partner (cannot switch to creator or shared)');
+      }
+    }
+
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (patch.ownerType !== undefined) {
+      clauses.push('owner_type = ?');
+      params.push(patch.ownerType);
+      if (patch.ownerType === 'shared' && patch.ownerUserId === undefined) {
+        clauses.push('owner_user_id = ?');
+        params.push(null);
+      }
+    }
+    if (patch.ownerUserId !== undefined) {
+      if (patch.ownerUserId !== null) {
+        assertSafeInteger(patch.ownerUserId, 'patch.ownerUserId');
+      }
+      clauses.push('owner_user_id = ?');
+      params.push(patch.ownerUserId);
+    }
+    if (patch.title !== undefined) {
+      clauses.push('title = ?');
+      params.push(patch.title);
+    }
+    if (patch.notes !== undefined) {
+      clauses.push('notes = ?');
+      params.push(patch.notes);
+    }
+    if (patch.priority !== undefined) {
+      clauses.push('priority = ?');
+      params.push(patch.priority);
+    }
+    if (patch.priceMinor !== undefined) {
+      clauses.push('price_minor = ?');
+      params.push(patch.priceMinor);
+    }
+    if (patch.currency !== undefined) {
+      clauses.push('currency = ?');
+      params.push(normalizeOptionalCurrency(patch.currency));
+    }
+    if (patch.url !== undefined) {
+      clauses.push('url = ?');
+      params.push(patch.url);
+    }
+    if (patch.normalizedUrl !== undefined) {
+      clauses.push('normalized_url = ?');
+      params.push(patch.normalizedUrl);
+    }
+
+    if (clauses.length === 0) {
+      return existing;
+    }
+
+    const result = await db
+      .prepare(
+        `UPDATE gifts
+         SET ${clauses.join(', ')}, updated_at = datetime('now')
+         WHERE id = ? AND ${VISIBLE_TO_REQUESTER_SQL}`,
+      )
+      .bind(...params, giftId, requesterUserId)
+      .run();
+
+    if (result.meta.changes === 0) {
+      return null;
+    }
+
+    return getVisibleGiftById(requesterUserId, giftId);
+  }
+
   async function deleteGroupGift(giftId: number): Promise<boolean> {
     assertSafeInteger(giftId, 'giftId');
 
     const result = await db
       .prepare(`DELETE FROM gifts WHERE id = ? AND visibility = 'group'`)
       .bind(giftId)
+      .run();
+
+    return result.meta.changes > 0;
+  }
+
+  async function deleteVisibleGift(requesterUserId: number, giftId: number): Promise<boolean> {
+    assertSafeInteger(requesterUserId, 'requesterUserId');
+    assertSafeInteger(giftId, 'giftId');
+
+    const result = await db
+      .prepare(`DELETE FROM gifts WHERE id = ? AND ${VISIBLE_TO_REQUESTER_SQL}`)
+      .bind(giftId, requesterUserId)
       .run();
 
     return result.meta.changes > 0;
@@ -545,6 +822,26 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
     return attachMediaInternal(giftId, media);
   }
 
+  async function attachVisibleMedia(
+    requesterUserId: number,
+    giftId: number,
+    media: ReadonlyArray<NewGiftMediaInput>,
+  ): Promise<GiftMediaRow[]> {
+    assertSafeInteger(requesterUserId, 'requesterUserId');
+    assertSafeInteger(giftId, 'giftId');
+
+    const existing = await db
+      .prepare(`SELECT id FROM gifts WHERE id = ? AND ${VISIBLE_TO_REQUESTER_SQL}`)
+      .bind(giftId, requesterUserId)
+      .first<{ id: number }>();
+
+    if (existing === null) {
+      throw new Error(`Cannot attach media: visible gift ${giftId} not found`);
+    }
+
+    return attachMediaInternal(giftId, media);
+  }
+
   async function getMediaById(mediaId: number): Promise<GiftMediaRow | null> {
     assertSafeInteger(mediaId, 'mediaId');
 
@@ -553,7 +850,7 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
         `SELECT gm.id, gm.gift_id, gm.file_id, gm.file_unique_id, gm.media_type, gm.position
          FROM gift_media gm
          INNER JOIN gifts g ON g.id = gm.gift_id
-         WHERE gm.id = ? AND g.visibility = 'group'`,
+         WHERE gm.id = ? AND g.visibility IN ('group', 'secret')`,
       )
       .bind(mediaId)
       .first<GiftMediaRow>();
@@ -601,11 +898,17 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
 
   return {
     createGroupGift,
+    createSecretGift,
     getGroupGiftById,
+    getVisibleGiftById,
     listGroupGifts,
+    listVisibleGifts,
     updateGroupGift,
+    updateVisibleGift,
     deleteGroupGift,
+    deleteVisibleGift,
     attachMedia,
+    attachVisibleMedia,
     getMediaById,
     recordGiftMessage,
     findGiftIdByMessage,

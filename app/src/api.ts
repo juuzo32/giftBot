@@ -1,10 +1,10 @@
 import { getInitData } from './telegram.ts';
 import type {
   AppSettings,
-  BudgetFilter,
   GiftItem,
   GiftResponse,
   GiftsResponse,
+  GiftVisibility,
   MeResponse,
   OwnerFilter,
   Priority,
@@ -68,7 +68,6 @@ export function fetchMe(): Promise<MeResponse> {
 export interface GalleryFilters {
   owner: OwnerFilter;
   priority: Priority | null;
-  budget: BudgetFilter;
   q: string;
   sort: SortMode;
 }
@@ -79,9 +78,6 @@ export function fetchGifts(filters: GalleryFilters): Promise<GiftsResponse> {
   params.set('owner', filters.owner);
   if (filters.priority !== null) {
     params.set('priority', String(filters.priority));
-  }
-  if (filters.budget !== 'all') {
-    params.set('budget', filters.budget);
   }
   if (filters.q.trim().length > 0) {
     params.set('q', filters.q.trim());
@@ -101,6 +97,7 @@ export function fetchGiftById(giftId: number): Promise<GiftItem> {
 export interface CreateGiftPayload {
   title: string;
   owner: 'mine' | 'partner' | 'shared';
+  visibility?: GiftVisibility;
   priority: Priority;
   price: string | number | null;
   currency: string | null;

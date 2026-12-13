@@ -29,6 +29,7 @@ export function AddGiftModal({
   const formRef = useRef<HTMLFormElement>(null);
   const [title, setTitle] = useState('');
   const [owner, setOwner] = useState<'mine' | 'partner' | 'shared'>('mine');
+  const [hideFromPartner, setHideFromPartner] = useState(false);
   const [priority, setPriority] = useState<Priority>(3);
   const [price, setPrice] = useState('');
   const [currency, setCurrency] = useState(defaultCurrency);
@@ -41,6 +42,7 @@ export function AddGiftModal({
     if (open) {
       setTitle('');
       setOwner('mine');
+      setHideFromPartner(false);
       setPriority(3);
       setPrice('');
       setCurrency(defaultCurrency);
@@ -78,6 +80,7 @@ export function AddGiftModal({
       const created = await createGift({
         title: title.trim(),
         owner,
+        visibility: owner === 'partner' && hideFromPartner ? 'secret' : 'group',
         priority,
         price: price.trim().length > 0 ? price.trim() : null,
         currency: price.trim().length > 0 ? currency : null,
@@ -138,6 +141,7 @@ export function AddGiftModal({
               onClick={() => {
                 hapticSelection();
                 setOwner('mine');
+                setHideFromPartner(false);
               }}
             >
               👤 Mine
@@ -159,12 +163,32 @@ export function AddGiftModal({
               onClick={() => {
                 hapticSelection();
                 setOwner('shared');
+                setHideFromPartner(false);
               }}
             >
               💑 Shared
             </button>
           </div>
         </div>
+
+        {owner === 'partner' && partner !== null && (
+          <label className="toggle-row">
+            <div>
+              <strong>🤫 Hide from {partnerName}</strong>
+              <div className="hint">
+                Only you will see this gift idea so you don&apos;t forget it
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={hideFromPartner}
+              onChange={(e) => {
+                hapticSelection();
+                setHideFromPartner(e.currentTarget.checked);
+              }}
+            />
+          </label>
+        )}
 
         <div className="field">
           <span className="field__label">Priority</span>
@@ -177,12 +201,14 @@ export function AddGiftModal({
                   type="button"
                   className={`chip${priority === p ? ' is-active' : ''}`}
                   aria-pressed={priority === p}
+                  aria-label={meta.label}
+                  title={meta.label}
                   onClick={() => {
                     hapticSelection();
                     setPriority(p);
                   }}
                 >
-                  {meta.emoji} {meta.shortLabel}
+                  {meta.emoji}
                 </button>
               );
             })}

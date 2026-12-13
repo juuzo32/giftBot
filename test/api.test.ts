@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { BotFullInfo } from 'grammy/types';
 import { verifyInitData } from '../src/api/auth.ts';
+import { extractLinkPreviewImage, isPublicHttpUrl } from '../src/api/linkPreview.ts';
 import { createRepositories } from '../src/db/client.ts';
 import { handleFetch } from '../src/index.ts';
 import type { AppConfig, Env } from '../src/types.ts';
@@ -133,13 +134,14 @@ function callApi(
   );
 }
 
-describe('Mini App initData auth & mode resolution', () => {
-  it('validates HMAC-SHA256 signatures, expiry, allowlist, and chat_type mode rules', async () => {
+describe('Mini App initData auth & unified mode resolution', () => {
+  it('validates HMAC-SHA256 signatures, expiry, allowlist, and returns unified mode for all launch surfaces', async () => {
     const validGroup = buildSignedInitData(ALICE_USER, { chat_type: 'supergroup' });
     const resGroup = await verifyInitData(validGroup, TEST_CONFIG, { nowMs: FIXED_NOW_MS });
     assert.equal(resGroup.ok, true);
     if (resGroup.ok) {
-      assert.equal(resGroup.auth.mode, 'group');
+      assert.equal(resGroup.auth.mode, 'unified');
+      assert.equal(resGroup.auth.chatType, 'supergroup');
       assert.equal(resGroup.auth.user.id, PARTNER_A_ID);
     }
 
@@ -147,7 +149,8 @@ describe('Mini App initData auth & mode resolution', () => {
     const resSender = await verifyInitData(validSender, TEST_CONFIG, { nowMs: FIXED_NOW_MS });
     assert.equal(resSender.ok, true);
     if (resSender.ok) {
-      assert.equal(resSender.auth.mode, 'dm');
+      assert.equal(resSender.auth.mode, 'unified');
+      assert.equal(resSender.auth.chatType, 'sender');
     }
 
     // Menu Button & private web_app buttons pass query_id without chat_type
@@ -155,15 +158,16 @@ describe('Mini App initData auth & mode resolution', () => {
     const resMenu = await verifyInitData(validMenuBtn, TEST_CONFIG, { nowMs: FIXED_NOW_MS });
     assert.equal(resMenu.ok, true);
     if (resMenu.ok) {
-      assert.equal(resMenu.auth.mode, 'dm');
+      assert.equal(resMenu.auth.mode, 'unified');
+      assert.equal(resMenu.auth.chatType, null);
     }
 
-    // No chat_type, no chat, no query_id -> fail-closed group mode
+    // Minimal initData also gets unified mode
     const minimal = buildSignedInitData(ALICE_USER);
     const resMinimal = await verifyInitData(minimal, TEST_CONFIG, { nowMs: FIXED_NOW_MS });
     assert.equal(resMinimal.ok, true);
     if (resMinimal.ok) {
-      assert.equal(resMinimal.auth.mode, 'group');
+      assert.equal(resMinimal.auth.mode, 'unified');
     }
 
     // Bad hash -> 401
@@ -266,24 +270,44 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       const unauthRes = await callApi(env, '/api/me', null);
       assert.equal(unauthRes.status, 401);
 
-      // Group mode GET /api/gifts NEVER exposes `claim` and sets canClaim=false
+      // GET /api/me returns mode: 'unified' from group launch
+      const meGroupRes = await callApi(env, '/api/me', aliceGroupAuth);
+      assert.equal(meGroupRes.status, 200);
+      const meGroupBody = (await meGroupRes.json()) as { mode: string };
+      assert.equal(meGroupBody.mode, 'unified');
+
+      // Group-launched Mini App as Alice: own gift has NO claim key and canClaim=false (spoiler isolation),
+      // while Bob's & shared gifts have canClaim=true and claim state!
       const groupListRes = await callApi(env, '/api/gifts', aliceGroupAuth);
       assert.equal(groupListRes.status, 200);
       const groupListBody = (await groupListRes.json()) as {
-        items: Array<Record<string, unknown>>;
+        items: Array<{ id: number; canClaim: boolean; claim?: unknown }>;
       };
       assert.equal(groupListBody.items.length, 3);
-      for (const item of groupListBody.items) {
-        assert.equal(item.canClaim, false);
-        assert.equal('claim' in item, false);
-      }
+      const aliceItemInGroup = groupListBody.items.find((g) => g.id === aliceGift.id);
+      const bobItemInGroup = groupListBody.items.find((g) => g.id === bobGift.id);
+      const sharedItemInGroup = groupListBody.items.find((g) => g.id === sharedGift.id);
+      assert.ok(aliceItemInGroup && bobItemInGroup && sharedItemInGroup);
+      assert.equal(aliceItemInGroup.canClaim, false);
+      assert.equal('claim' in aliceItemInGroup, false);
+      assert.equal(bobItemInGroup.canClaim, true);
+      assert.equal(bobItemInGroup.claim, null);
+      assert.equal(sharedItemInGroup.canClaim, true);
       assert.doesNotMatch(JSON.stringify(groupListBody), /HIDDEN_IN_TRUNK/);
 
-      // Group mode blocks claimed scope, /claim, and /given with 403
-      assert.equal((await callApi(env, '/api/gifts?scope=claimed', aliceGroupAuth)).status, 403);
+      // Group-launched GET /api/gifts/:id on Alice's own gift also hides claim
+      const ownDetailRes = await callApi(env, `/api/gifts/${aliceGift.id}`, aliceGroupAuth);
+      assert.equal(ownDetailRes.status, 200);
+      const ownDetailBody = (await ownDetailRes.json()) as { gift: Record<string, unknown> };
+      assert.equal(ownDetailBody.gift.canClaim, false);
+      assert.equal('claim' in ownDetailBody.gift, false);
+      assert.doesNotMatch(JSON.stringify(ownDetailBody), /HIDDEN_IN_TRUNK/);
+
+      // Group-launched Mini App allows claimed scope and claiming partner's gift, while blocking own gift
+      assert.equal((await callApi(env, '/api/gifts?scope=claimed', aliceGroupAuth)).status, 200);
       assert.equal(
         (
-          await callApi(env, `/api/gifts/${bobGift.id}/claim`, aliceGroupAuth, {
+          await callApi(env, `/api/gifts/${aliceGift.id}/claim`, aliceGroupAuth, {
             method: 'POST',
             body: { action: 'claim' },
           })
@@ -292,11 +316,12 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       );
       assert.equal(
         (
-          await callApi(env, `/api/gifts/${bobGift.id}/given`, aliceGroupAuth, {
+          await callApi(env, `/api/gifts/${bobGift.id}/claim`, aliceGroupAuth, {
             method: 'POST',
+            body: { action: 'claim' },
           })
         ).status,
-        403,
+        200,
       );
 
       // DM mode as Alice: own gift has NO claim key and canClaim=false; Bob's & shared have canClaim=true
@@ -312,7 +337,6 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       assert.equal(aliceItemInDm.canClaim, false);
       assert.equal('claim' in aliceItemInDm, false);
       assert.equal(bobItemInDm.canClaim, true);
-      assert.equal(bobItemInDm.claim, null);
       assert.equal(sharedItemInDm.canClaim, true);
       assert.doesNotMatch(JSON.stringify(dmListBody), /HIDDEN_IN_TRUNK/);
 
@@ -559,6 +583,262 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       );
       assert.equal(assetRes.status, 200);
       assert.equal(await assetRes.text(), 'asset:/app');
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('supports secret gift ideas (visibility="secret") visible only to the creator', async () => {
+    const handle = createTestDb();
+    try {
+      const env = makeEnv(handle.db);
+      const aliceAuth = buildSignedInitData(ALICE_USER, { chat_type: 'supergroup' });
+      const bobAuth = buildSignedInitData(BOB_USER, { chat_type: 'supergroup' });
+
+      // Bootstrap both users
+      await callApi(env, '/api/me', aliceAuth);
+      await callApi(env, '/api/me', bobAuth);
+
+      // Rejects secret gift when owner is mine or shared
+      const badMine = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: { title: 'Self secret', owner: 'mine', visibility: 'secret' },
+      });
+      assert.equal(badMine.status, 400);
+
+      const badShared = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: { title: 'Shared secret', owner: 'shared', visibility: 'secret' },
+      });
+      assert.equal(badShared.status, 400);
+
+      // Alice creates a secret gift for Bob
+      const createRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Surprise Vinyl Record',
+          owner: 'partner',
+          visibility: 'secret',
+          priority: 1,
+          price: 900,
+        },
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as {
+        gift: { id: number; visibility: string; canClaim: boolean };
+      };
+      assert.equal(created.gift.visibility, 'secret');
+      assert.equal(created.gift.canClaim, true);
+      const secretId = created.gift.id;
+
+      // Alice sees it in gallery, detail, can claim it, and can edit title (but not switch owner)
+      const aliceList = (await (await callApi(env, '/api/gifts', aliceAuth)).json()) as {
+        items: Array<{ id: number }>;
+      };
+      assert.equal(aliceList.items.some((g) => g.id === secretId), true);
+
+      const badOwnerPatch = await callApi(env, `/api/gifts/${secretId}`, aliceAuth, {
+        method: 'PATCH',
+        body: { owner: 'mine' },
+      });
+      assert.equal(badOwnerPatch.status, 400);
+
+      const goodPatch = await callApi(env, `/api/gifts/${secretId}`, aliceAuth, {
+        method: 'PATCH',
+        body: { title: 'Surprise Limited Vinyl' },
+      });
+      assert.equal(goodPatch.status, 200);
+
+      const claimRes = await callApi(env, `/api/gifts/${secretId}/claim`, aliceAuth, {
+        method: 'POST',
+        body: { action: 'claim' },
+      });
+      assert.equal(claimRes.status, 200);
+
+      // Bob NEVER sees it anywhere
+      const bobList = (await (await callApi(env, '/api/gifts', bobAuth)).json()) as {
+        items: Array<{ id: number }>;
+      };
+      assert.equal(bobList.items.length, 0);
+      assert.equal((await callApi(env, `/api/gifts/${secretId}`, bobAuth)).status, 404);
+      assert.equal(
+        (
+          await callApi(env, `/api/gifts/${secretId}`, bobAuth, {
+            method: 'PATCH',
+            body: { title: 'Snooped' },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (await callApi(env, `/api/gifts/${secretId}`, bobAuth, { method: 'DELETE' })).status,
+        404,
+      );
+      assert.equal(
+        (
+          await callApi(env, `/api/gifts/${secretId}/claim`, bobAuth, {
+            method: 'POST',
+            body: { action: 'claim' },
+          })
+        ).status,
+        403,
+      );
+
+      // Alice deletes it cleanly
+      assert.equal(
+        (await callApi(env, `/api/gifts/${secretId}`, aliceAuth, { method: 'DELETE' })).status,
+        200,
+      );
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('extracts link preview photos (og:image / twitter:image), proxies ext: media, and enforces SSRF protection', async () => {
+    // Unit-check SSRF URL validation
+    for (const blocked of [
+      'http://localhost/img.png',
+      'http://127.0.0.1/img.png',
+      'http://10.0.0.5/img.png',
+      'http://192.168.1.1/img.png',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://172.16.0.1/img.png',
+      'http://[::1]/img.png',
+      'http://printer.local/img.png',
+      'http://api.internal/img.png',
+      'file:///etc/passwd',
+    ]) {
+      assert.equal(isPublicHttpUrl(blocked), null, `Expected SSRF URL to be blocked: ${blocked}`);
+    }
+    assert.ok(isPublicHttpUrl('https://shop.example/product') !== null);
+
+    // Unit-check og:image parsing (reversed attributes, relative URL, HTML entities) & direct image URL
+    const htmlFetch: typeof fetch = async (input) => {
+      const target = String(input);
+      if (target === 'https://shop.example/item') {
+        return new Response(
+          '<html><head><meta content="/cdn/img.jpg?w=800&amp;q=90" property="og:image"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (target === 'https://shop.example/twitter-only') {
+        return new Response(
+          '<html><head><meta name="twitter:image" content="https://cdn.example/tw.png"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target === 'https://cdn.example/direct.webp') {
+        return new Response(new Uint8Array([9, 8, 7]), {
+          status: 200,
+          headers: { 'content-type': 'image/webp' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    assert.equal(
+      await extractLinkPreviewImage('https://shop.example/item', htmlFetch),
+      'https://shop.example/cdn/img.jpg?w=800&q=90',
+    );
+    assert.equal(
+      await extractLinkPreviewImage('https://shop.example/twitter-only', htmlFetch),
+      'https://cdn.example/tw.png',
+    );
+    assert.equal(
+      await extractLinkPreviewImage('https://cdn.example/direct.webp', htmlFetch),
+      'https://cdn.example/direct.webp',
+    );
+    assert.equal(await extractLinkPreviewImage('http://127.0.0.1/secret', htmlFetch), null);
+
+    // End-to-end API POST + PATCH + GET /api/media/:id for ext: preview photo
+    const handle = createTestDb();
+    try {
+      const repos = createRepositories(handle.db);
+      const env = makeEnv(handle.db);
+      const aliceAuth = buildSignedInitData(ALICE_USER, { chat_type: 'supergroup' });
+
+      const mockPreviewFetch: typeof fetch = async (input) => {
+        const target = String(input);
+        if (target === 'https://store.example/camera') {
+          return new Response(
+            '<html><head><meta property="og:image" content="https://cdn.store.example/cam.jpg"></head></html>',
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        if (target === 'https://cdn.store.example/cam.jpg') {
+          return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          });
+        }
+        if (target === 'https://store.example/lens') {
+          return new Response(
+            '<html><head><link rel="image_src" href="https://cdn.store.example/lens.png"></head></html>',
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      };
+
+      // POST /api/gifts extracts og:image and stores ext: photo
+      const createRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: {
+          title: 'Film Camera',
+          owner: 'mine',
+          url: 'https://store.example/camera',
+        },
+        fetchFn: mockPreviewFetch,
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as {
+        gift: { id: number; media: Array<{ id: number; url: string }> };
+      };
+      assert.equal(created.gift.media.length, 1);
+
+      // Signed /api/media/:id streams ext: image with private cache-control & nosniff
+      const proxyRes = await callApi(env, created.gift.media[0].url, null, {
+        fetchFn: mockPreviewFetch,
+      });
+      assert.equal(proxyRes.status, 200);
+      assert.equal(proxyRes.headers.get('content-type'), 'image/jpeg');
+      assert.equal(proxyRes.headers.get('cache-control'), 'private, max-age=900');
+      assert.equal(proxyRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.deepEqual([...new Uint8Array(await proxyRes.arrayBuffer())], [0xff, 0xd8, 0xff, 0xe0]);
+
+      // PATCH /api/gifts/:id adding URL to a gift with 0 photos extracts preview photo
+      const noUrlRes = await callApi(env, '/api/gifts', aliceAuth, {
+        method: 'POST',
+        body: { title: 'Camera Lens', owner: 'mine' },
+        fetchFn: mockPreviewFetch,
+      });
+      const noUrlGift = ((await noUrlRes.json()) as { gift: { id: number; media: unknown[] } }).gift;
+      assert.equal(noUrlGift.media.length, 0);
+
+      const patchRes = await callApi(env, `/api/gifts/${noUrlGift.id}`, aliceAuth, {
+        method: 'PATCH',
+        body: { url: 'https://store.example/lens' },
+        fetchFn: mockPreviewFetch,
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = (await patchRes.json()) as { gift: { media: Array<{ id: number }> } };
+      assert.equal(patched.gift.media.length, 1);
+
+      // SSRF guard in /api/media/:id blocks private ext: URLs with 403
+      const ssrfMedia = await repos.gifts.attachMedia(noUrlGift.id, [
+        {
+          fileId: 'ext:http://169.254.169.254/latest/meta-data/',
+          fileUniqueId: 'ext:ssrf_test',
+          mediaType: 'photo',
+        },
+      ]);
+      const ssrfDetail = (
+        await (await callApi(env, `/api/gifts/${noUrlGift.id}`, aliceAuth)).json()
+      ) as { gift: { media: Array<{ id: number; url: string }> } };
+      const ssrfItem = ssrfDetail.gift.media.find((m) => m.id === ssrfMedia[ssrfMedia.length - 1].id);
+      assert.ok(ssrfItem);
+      const ssrfRes = await callApi(env, ssrfItem.url, null, { fetchFn: mockPreviewFetch });
+      assert.equal(ssrfRes.status, 403);
     } finally {
       handle.close();
     }

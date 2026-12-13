@@ -1,17 +1,16 @@
-import type { BudgetFilter, GiftItem, Priority, SortMode, UserInfo } from '../types.ts';
+import type { GiftItem, Priority, SortMode, UserInfo } from '../types.ts';
 
 export interface PriorityMeta {
   priority: Priority;
   emoji: string;
-  shortLabel: string;
-  fullLabel: string;
+  label: string;
 }
 
 const PRIORITY_META: Readonly<Record<Priority, PriorityMeta>> = {
-  1: { priority: 1, emoji: '🔥', shortLabel: 'P1', fullLabel: 'P1 · Must-Have' },
-  2: { priority: 2, emoji: '⭐', shortLabel: 'P2', fullLabel: 'P2 · High' },
-  3: { priority: 3, emoji: '💡', shortLabel: 'P3', fullLabel: 'P3 · Medium' },
-  4: { priority: 4, emoji: '🧊', shortLabel: 'P4', fullLabel: 'P4 · Someday' },
+  1: { priority: 1, emoji: '🔥', label: 'Must-Have' },
+  2: { priority: 2, emoji: '⭐', label: 'High' },
+  3: { priority: 3, emoji: '💡', label: 'Medium' },
+  4: { priority: 4, emoji: '🧊', label: 'Someday' },
 };
 
 export function getPriorityMeta(priority: Priority): PriorityMeta {
@@ -94,15 +93,6 @@ export function formatUrlHost(rawUrl: string): string {
     return rawUrl;
   }
 }
-
-export const BUDGET_OPTIONS: ReadonlyArray<{ value: BudgetFilter; label: string }> = [
-  { value: 'all', label: 'Any price' },
-  { value: 'under_500', label: '< 500' },
-  { value: '500_1500', label: '500–1 500' },
-  { value: '1500_3000', label: '1 500–3 000' },
-  { value: 'over_3000', label: '3 000+' },
-  { value: 'none', label: 'No price' },
-];
 
 export const SORT_OPTIONS: ReadonlyArray<{ value: SortMode; label: string }> = [
   { value: 'priority', label: 'Priority' },

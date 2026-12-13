@@ -23,7 +23,8 @@ describe('Mini App formatting & calculation helpers', () => {
   });
 
   it('resolves priority metadata, owner labels with custom partner nicknames, and URL hosts', () => {
-    assert.equal(getPriorityMeta(1).shortLabel, 'P1');
+    assert.equal(getPriorityMeta(1).label, 'Must-Have');
+    assert.equal(getPriorityMeta(1).emoji, '🔥');
     assert.equal(getPriorityMeta(4).emoji, '🧊');
 
     const users = [
@@ -90,7 +91,9 @@ describe('Mini App formatting & calculation helpers', () => {
 
     assert.deepEqual(totals.plannedByCurrency, { MDL: 50000 });
     assert.deepEqual(totals.spentByCurrency, { MDL: 100000, EUR: 2500 });
+    assert.deepEqual(totals.combinedByCurrency, { MDL: 150000, EUR: 2500 });
     assert.equal(formatCurrencyTotalsMap(totals.plannedByCurrency), '500 MDL');
     assert.equal(formatCurrencyTotalsMap(totals.spentByCurrency), '1 000 MDL + 25 EUR');
+    assert.equal(formatCurrencyTotalsMap(totals.combinedByCurrency), '1 500 MDL + 25 EUR');
   });
 });

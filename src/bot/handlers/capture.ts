@@ -15,6 +15,10 @@ import {
   parsePriceInput,
 } from '../format.ts';
 import { tryDeleteMessage, trySetReaction } from '../cleanup.ts';
+import {
+  buildExternalMediaInput,
+  extractLinkPreviewImage,
+} from '../../api/linkPreview.ts';
 
 const PENDING_CAPTURE_TTL_SECONDS = 600;
 const EPHEMERAL_CONFIRM_TTL_SECONDS = 30;
@@ -358,6 +362,20 @@ async function confirmSavedGiftInChat(
   }
 }
 
+async function resolveMediaWithLinkPreview(
+  url: string | null,
+  media: ReadonlyArray<NewGiftMediaInput>,
+): Promise<NewGiftMediaInput[]> {
+  if (media.length > 0 || url === null) {
+    return [...media];
+  }
+  const previewUrl = await extractLinkPreviewImage(url);
+  if (previewUrl !== null) {
+    return [buildExternalMediaInput(previewUrl)];
+  }
+  return [];
+}
+
 async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
   if (ctx.from === undefined || ctx.chat === undefined || ctx.msg === undefined) {
     throw new Error('Missing required message context on /add');
@@ -390,6 +408,7 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
     return;
   }
 
+  const finalMedia = await resolveMediaWithLinkPreview(candidate.url, media);
   const sourceMessageId = replyMsg?.message_id ?? ctx.msg.message_id;
   const { gift, created } = await ctx.repos.gifts.createGroupGift({
     ownerType: 'user',
@@ -405,7 +424,7 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
     sourceChatId: ctx.chat.id,
     sourceMessageId,
     mediaGroupId: ctx.msg.media_group_id ?? null,
-    media,
+    media: finalMedia,
   });
 
   if (ctx.msg.media_group_id !== undefined) {
@@ -431,6 +450,7 @@ async function saveOrCoalesceGroupGift(
     throw new Error('Missing required message context on group auto-capture');
   }
 
+  const finalMedia = await resolveMediaWithLinkPreview(candidate.url, media);
   const { gift, created } = await ctx.repos.gifts.createGroupGift({
     ownerType: 'user',
     ownerUserId: ctx.from.id,
@@ -445,7 +465,7 @@ async function saveOrCoalesceGroupGift(
     sourceChatId: ctx.chat.id,
     sourceMessageId: ctx.msg.message_id,
     mediaGroupId,
-    media,
+    media: finalMedia,
   });
 
   if (mediaGroupId !== null) {
@@ -548,6 +568,7 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
 
     const ownerType = ownerChoice === 's' ? 'shared' : 'user';
     const ownerUserId = ownerChoice === 's' ? null : ctx.from.id;
+    const finalMedia = await resolveMediaWithLinkPreview(session.url, session.media);
 
     const { gift } = await ctx.repos.gifts.createGroupGift({
       ownerType,
@@ -563,7 +584,7 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
       sourceChatId: session.chatId,
       sourceMessageId: session.sourceMessageId,
       mediaGroupId: session.mediaGroupId,
-      media: session.media,
+      media: finalMedia,
     });
 
     if (session.mediaGroupId !== null) {

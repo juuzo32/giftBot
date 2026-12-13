@@ -14,7 +14,6 @@ import { SettingsDrawer } from './components/SettingsDrawer.tsx';
 import { initTelegramWebApp, syncBackButton } from './telegram.ts';
 import type {
   AppSettings,
-  BudgetFilter,
   GiftItem,
   MeResponse,
   OwnerFilter,
@@ -40,7 +39,6 @@ export function App() {
   // Filters
   const [owner, setOwner] = useState<OwnerFilter>('all');
   const [priority, setPriority] = useState<Priority | null>(null);
-  const [budget, setBudget] = useState<BudgetFilter>('all');
   const [sort, setSort] = useState<SortMode>('priority');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -83,7 +81,7 @@ export function App() {
 
         const params = new URLSearchParams(window.location.search);
         const tabParam = params.get('tab');
-        if (tabParam === 'claimed' && meData.mode === 'dm') {
+        if (tabParam === 'claimed') {
           setActiveTab('claimed');
         }
 
@@ -127,7 +125,6 @@ export function App() {
       const res = await fetchGifts({
         owner,
         priority,
-        budget,
         q: debouncedSearch,
         sort,
       });
@@ -137,10 +134,10 @@ export function App() {
     } finally {
       setGiftsLoading(false);
     }
-  }, [me, owner, priority, budget, debouncedSearch, sort]);
+  }, [me, owner, priority, debouncedSearch, sort]);
 
   const loadClaimed = useCallback(async () => {
-    if (me === null || me.mode !== 'dm') return;
+    if (me === null) return;
     setClaimedLoading(true);
     try {
       const res = await fetchClaimedGifts();
@@ -157,10 +154,8 @@ export function App() {
   }, [loadGallery]);
 
   useEffect(() => {
-    if (me?.mode === 'dm') {
-      void loadClaimed();
-    }
-  }, [me?.mode, loadClaimed]);
+    void loadClaimed();
+  }, [loadClaimed]);
 
   // Sync Telegram BackButton with open modals/drawers
   useEffect(() => {
@@ -179,9 +174,7 @@ export function App() {
   const handleGiftUpdated = (updated: GiftItem) => {
     setSelectedGift((prev) => (prev?.id === updated.id ? updated : prev));
     void loadGallery();
-    if (me?.mode === 'dm') {
-      void loadClaimed();
-    }
+    void loadClaimed();
   };
 
   const handleGiftRemoved = (giftId: number) => {
@@ -223,16 +216,11 @@ export function App() {
     );
   }
 
-  const isDm = me.mode === 'dm';
-
   return (
-    <div className={`app-shell${isDm ? ' has-bottom-nav' : ''}`}>
+    <div className="app-shell has-bottom-nav">
       <header className="app-header">
         <div className="app-header__title-wrap">
           <h1 className="app-header__title">🎁 Gift Gallery</h1>
-          <span className={`mode-pill mode-pill--${me.mode}`}>
-            {isDm ? '🔒 Secret DM' : '💑 Group'}
-          </span>
         </div>
         <div className="app-header__actions">
           <button
@@ -259,15 +247,12 @@ export function App() {
             <FilterBar
               owner={owner}
               priority={priority}
-              budget={budget}
               sort={sort}
               search={search}
               partner={me.partner}
               partnerLabels={me.settings.partner_labels}
-              defaultCurrency={me.settings.default_currency}
               onOwnerChange={setOwner}
               onPriorityChange={setPriority}
-              onBudgetChange={setBudget}
               onSortChange={setSort}
               onSearchChange={setSearch}
             />
@@ -319,26 +304,24 @@ export function App() {
         )}
       </main>
 
-      {isDm && (
-        <nav className="bottom-nav" aria-label="Primary tabs">
-          <button
-            type="button"
-            className={`bottom-nav__btn${activeTab === 'gallery' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('gallery')}
-          >
-            <span aria-hidden="true">🎁</span>
-            <span>Gallery</span>
-          </button>
-          <button
-            type="button"
-            className={`bottom-nav__btn${activeTab === 'claimed' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('claimed')}
-          >
-            <span aria-hidden="true">🛍️</span>
-            <span>My Claims ({claimedItems.length})</span>
-          </button>
-        </nav>
-      )}
+      <nav className="bottom-nav" aria-label="Primary tabs">
+        <button
+          type="button"
+          className={`bottom-nav__btn${activeTab === 'gallery' ? ' is-active' : ''}`}
+          onClick={() => setActiveTab('gallery')}
+        >
+          <span aria-hidden="true">🎁</span>
+          <span>Gallery</span>
+        </button>
+        <button
+          type="button"
+          className={`bottom-nav__btn${activeTab === 'claimed' ? ' is-active' : ''}`}
+          onClick={() => setActiveTab('claimed')}
+        >
+          <span aria-hidden="true">🛍️</span>
+          <span>My Claims ({claimedItems.length})</span>
+        </button>
+      </nav>
 
       <AddGiftModal
         open={addOpen}
@@ -352,8 +335,6 @@ export function App() {
       <GiftDetailSheet
         gift={selectedGift}
         onClose={() => setSelectedGift(null)}
-        mode={me.mode}
-        botUsername={me.botUsername}
         currentUserId={me.user.user_id}
         partner={me.partner}
         users={me.users}

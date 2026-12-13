@@ -519,6 +519,106 @@ describe('GiftsRepository', () => {
       handle.close();
     }
   });
+
+  it('supports creator-scoped secret gifts via *Visible* methods while hiding them from the partner', async () => {
+    const handle = createTestDb();
+    try {
+      const repos = await setupCouple(handle);
+
+      // Invalid secret gift inputs fail loudly
+      await assert.rejects(
+        () =>
+          repos.gifts.createSecretGift({
+            ownerType: 'shared',
+            ownerUserId: null,
+            addedByUserId: PARTNER_A,
+            title: 'Invalid shared secret',
+          }),
+        /requires ownerType "user"/,
+      );
+      await assert.rejects(
+        () =>
+          repos.gifts.createSecretGift({
+            ownerType: 'user',
+            ownerUserId: PARTNER_A,
+            addedByUserId: PARTNER_A,
+            title: 'Invalid self secret',
+          }),
+        /differ from addedByUserId/,
+      );
+
+      // Partner A creates a secret gift idea for Partner B with external preview media
+      const secretGift = await repos.gifts.createSecretGift({
+        ownerType: 'user',
+        ownerUserId: PARTNER_B,
+        addedByUserId: PARTNER_A,
+        title: 'Secret watch for Bob',
+        priority: 1,
+        priceMinor: 150_000,
+        currency: 'MDL',
+        media: [
+          {
+            fileId: 'ext:https://cdn.example/watch.jpg',
+            fileUniqueId: 'ext:https://cdn.example/watch.jpg',
+            mediaType: 'photo',
+            position: 0,
+          },
+        ],
+      });
+      assert.equal(secretGift.visibility, 'secret');
+      assert.equal(secretGift.media.length, 1);
+
+      // Media resolves via getMediaById for secret gifts too
+      const mediaRow = await repos.gifts.getMediaById(secretGift.media[0].id);
+      assert.equal(mediaRow?.file_id, 'ext:https://cdn.example/watch.jpg');
+
+      // Creator (Partner A) sees it in listVisibleGifts & getVisibleGiftById
+      const listA = await repos.gifts.listVisibleGifts(PARTNER_A, { pageSize: 10 });
+      assert.deepEqual(
+        listA.items.map((g) => g.id),
+        [secretGift.id],
+      );
+      assert.equal((await repos.gifts.getVisibleGiftById(PARTNER_A, secretGift.id))?.id, secretGift.id);
+
+      // Partner B NEVER sees it in listVisibleGifts, getVisibleGiftById, updateVisibleGift, or deleteVisibleGift
+      const listB = await repos.gifts.listVisibleGifts(PARTNER_B, { pageSize: 10 });
+      assert.equal(listB.items.length, 0);
+      assert.equal(await repos.gifts.getVisibleGiftById(PARTNER_B, secretGift.id), null);
+      assert.equal(
+        await repos.gifts.updateVisibleGift(PARTNER_B, secretGift.id, { title: 'Peek' }),
+        null,
+      );
+      assert.equal(await repos.gifts.deleteVisibleGift(PARTNER_B, secretGift.id), false);
+
+      // Creator can update title/notes, but cannot switch owner to self or shared
+      const updated = await repos.gifts.updateVisibleGift(PARTNER_A, secretGift.id, {
+        title: 'Updated secret watch',
+      });
+      assert.equal(updated?.title, 'Updated secret watch');
+
+      await assert.rejects(
+        () =>
+          repos.gifts.updateVisibleGift(PARTNER_A, secretGift.id, {
+            ownerType: 'shared',
+          }),
+        /cannot switch to creator or shared/,
+      );
+      await assert.rejects(
+        () =>
+          repos.gifts.updateVisibleGift(PARTNER_A, secretGift.id, {
+            ownerType: 'user',
+            ownerUserId: PARTNER_A,
+          }),
+        /cannot switch to creator or shared/,
+      );
+
+      // Creator can delete it
+      assert.equal(await repos.gifts.deleteVisibleGift(PARTNER_A, secretGift.id), true);
+      assert.equal(await repos.gifts.getVisibleGiftById(PARTNER_A, secretGift.id), null);
+    } finally {
+      handle.close();
+    }
+  });
 });
 
 describe('ClaimsRepository & Spoiler Isolation', () => {

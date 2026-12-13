@@ -1,6 +1,7 @@
 import type { GiftItem, UserInfo } from '../types.ts';
 import {
   formatPrice,
+  getPartnerLabel,
   getPriorityMeta,
   resolveOwnerLabel,
 } from '../utils/format.ts';
@@ -26,6 +27,14 @@ export function GiftCard({
   const priceText = formatPrice(gift.price_minor, gift.currency, defaultCurrency);
   const ownerText = resolveOwnerLabel(gift, currentUserId, users, partnerLabels);
   const primaryPhoto = gift.media.find((m) => m.media_type === 'photo') ?? gift.media[0] ?? null;
+
+  const secretPartner =
+    gift.owner_user_id !== null
+      ? users.find((u) => u.user_id === gift.owner_user_id)
+      : users.find((u) => u.user_id !== currentUserId);
+  const secretPartnerName = secretPartner
+    ? getPartnerLabel(secretPartner, partnerLabels)
+    : 'Partner';
 
   let claimBadge: string | null = null;
   if (gift.canClaim && gift.claim) {
@@ -57,8 +66,12 @@ export function GiftCard({
             </span>
           </div>
         )}
-        <span className={`pill pill--p${gift.priority} gift-card__prio`}>
-          {prio.emoji} {prio.shortLabel}
+        <span
+          className={`pill pill--p${gift.priority} gift-card__prio`}
+          aria-label={prio.label}
+          title={prio.label}
+        >
+          {prio.emoji}
         </span>
         {gift.media.length > 1 && (
           <span className="gift-card__count" aria-label={`${gift.media.length} photos`}>
@@ -75,6 +88,11 @@ export function GiftCard({
           <span className="gift-card__price">{priceText}</span>
           <span className="gift-card__owner">{ownerText}</span>
         </div>
+        {gift.visibility === 'secret' && (
+          <span className="gift-card__secret-badge">
+            🤫 Hidden from {secretPartnerName}
+          </span>
+        )}
       </div>
     </button>
   );

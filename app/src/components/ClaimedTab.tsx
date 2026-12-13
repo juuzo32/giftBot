@@ -26,29 +26,11 @@ export function ClaimedTab({
   defaultCurrency,
   onOpenGift,
 }: ClaimedTabProps) {
-  const { plannedByCurrency, spentByCurrency, combinedByCurrency } =
-    computeClaimedTotals(items, defaultCurrency);
-
-  const claimedCount = items.filter((i) => i.claim?.state === 'claimed').length;
-  const purchasedCount = items.filter((i) => i.claim?.state === 'purchased').length;
+  const { combinedByCurrency } = computeClaimedTotals(items, defaultCurrency);
 
   return (
     <section className="claimed-tab" aria-label="My secret shopping tracker">
       <div className="summary-card">
-        <div className="summary-card__row">
-          <div className="summary-stat">
-            <span className="summary-stat__label">👀 Claimed ({claimedCount})</span>
-            <strong className="summary-stat__value">
-              {formatCurrencyTotalsMap(plannedByCurrency)}
-            </strong>
-          </div>
-          <div className="summary-stat">
-            <span className="summary-stat__label">🛍️ Purchased ({purchasedCount})</span>
-            <strong className="summary-stat__value">
-              {formatCurrencyTotalsMap(spentByCurrency)}
-            </strong>
-          </div>
-        </div>
         <div className="summary-card__total">
           <span>Total budget</span>
           <strong>{formatCurrencyTotalsMap(combinedByCurrency)}</strong>
@@ -101,8 +83,8 @@ export function ClaimedTab({
                     <span className="claimed-row__state">{stateLabel}</span>
                   </div>
                   <div className="claimed-row__meta">
-                    <span>
-                      {prio.emoji} {prio.shortLabel}
+                    <span aria-label={prio.label} title={prio.label}>
+                      {prio.emoji}
                     </span>
                     <span>{ownerLabel}</span>
                     <span>

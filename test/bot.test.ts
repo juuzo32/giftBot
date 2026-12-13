@@ -879,6 +879,59 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
       h.close();
     }
   });
+
+  it('extracts og:image preview photos for URL gifts in /add, #gift auto-save, and capture prompt callbacks', async () => {
+    const h = createHarness();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const target = String(input);
+      if (target.includes('preview.example/mug')) {
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.preview.example/mug.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target.includes('preview.example/lamp')) {
+        return new Response(
+          '<html><head><meta name="twitter:image" content="https://cdn.preview.example/lamp.png"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (target.includes('preview.example/book')) {
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.preview.example/book.webp"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof globalThis.fetch;
+
+    try {
+      // 1. /add with URL extracts og:image
+      await h.sendGroupMessage(ALICE, '/add Ceramic mug https://preview.example/mug 250 MDL');
+
+      // 2. #gift auto-save with URL extracts twitter:image
+      await h.sendGroupMessage(ALICE, 'Desk lamp https://preview.example/lamp #gift');
+
+      // 3. Prompt callback cp:u: with URL extracts og:image
+      const promptSrcId = await h.sendGroupMessage(ALICE, 'Cool book https://preview.example/book');
+      await h.tapCallback(ALICE, GROUP_ID, 'supergroup', 5000, `cp:u:${promptSrcId}`);
+
+      const listed = await h.repos.gifts.listGroupGifts({ pageSize: 10 });
+      assert.equal(listed.total, 3);
+      const mediaFileIds = listed.items
+        .map((g) => g.media[0]?.file_id)
+        .sort();
+      assert.deepEqual(mediaFileIds, [
+        'ext:https://cdn.preview.example/book.webp',
+        'ext:https://cdn.preview.example/lamp.png',
+        'ext:https://cdn.preview.example/mug.jpg',
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      h.close();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

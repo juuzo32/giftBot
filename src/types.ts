@@ -253,6 +253,20 @@ export interface CreateGroupGiftInput {
   media?: ReadonlyArray<NewGiftMediaInput>;
 }
 
+export interface CreateSecretGiftInput {
+  ownerType: OwnerType;
+  ownerUserId: number | null;
+  addedByUserId: number;
+  title: string;
+  notes?: string | null;
+  priority?: Priority;
+  priceMinor?: number | null;
+  currency?: string | null;
+  url?: string | null;
+  normalizedUrl?: string | null;
+  media?: ReadonlyArray<NewGiftMediaInput>;
+}
+
 export interface CreateGroupGiftResult {
   gift: GiftWithMedia;
   /** True if this call created a new gift row; false if coalesced into an existing media_group_id. */
@@ -324,17 +338,36 @@ export interface SessionsRepository {
 }
 
 /**
- * Group-visible gift repository.
- * INVARIANT: Implementations MUST NEVER join or read `gift_claims`, and MUST
- * restrict reads/updates/deletes to `visibility = 'group'`.
+ * Gift repository (group-visible + requester-scoped secret ideas).
+ * INVARIANT: Implementations MUST NEVER join or read `gift_claims`.
+ * Group methods restrict reads/updates/deletes to `visibility = 'group'`.
+ * Requester-scoped `*Visible*` methods enforce:
+ *   visibility = 'group' OR (visibility = 'secret' AND added_by_user_id = :requester).
  */
 export interface GiftsRepository {
   createGroupGift(input: CreateGroupGiftInput): Promise<CreateGroupGiftResult>;
+  createSecretGift(input: CreateSecretGiftInput): Promise<GiftWithMedia>;
   getGroupGiftById(giftId: number): Promise<GiftWithMedia | null>;
+  getVisibleGiftById(requesterUserId: number, giftId: number): Promise<GiftWithMedia | null>;
   listGroupGifts(query?: ListGroupGiftsQuery): Promise<PaginatedResult<GiftWithMedia>>;
+  listVisibleGifts(
+    requesterUserId: number,
+    query?: ListGroupGiftsQuery,
+  ): Promise<PaginatedResult<GiftWithMedia>>;
   updateGroupGift(giftId: number, patch: UpdateGroupGiftInput): Promise<GiftWithMedia | null>;
+  updateVisibleGift(
+    requesterUserId: number,
+    giftId: number,
+    patch: UpdateGroupGiftInput,
+  ): Promise<GiftWithMedia | null>;
   deleteGroupGift(giftId: number): Promise<boolean>;
+  deleteVisibleGift(requesterUserId: number, giftId: number): Promise<boolean>;
   attachMedia(giftId: number, media: ReadonlyArray<NewGiftMediaInput>): Promise<GiftMediaRow[]>;
+  attachVisibleMedia(
+    requesterUserId: number,
+    giftId: number,
+    media: ReadonlyArray<NewGiftMediaInput>,
+  ): Promise<GiftMediaRow[]>;
   getMediaById(mediaId: number): Promise<GiftMediaRow | null>;
   recordGiftMessage(
     chatId: number,

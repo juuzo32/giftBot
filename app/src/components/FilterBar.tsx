@@ -1,12 +1,10 @@
 import type {
-  BudgetFilter,
   OwnerFilter,
   Priority,
   SortMode,
   UserInfo,
 } from '../types.ts';
 import {
-  BUDGET_OPTIONS,
   getPartnerLabel,
   getPriorityMeta,
   SORT_OPTIONS,
@@ -15,15 +13,12 @@ import {
 export interface FilterBarProps {
   owner: OwnerFilter;
   priority: Priority | null;
-  budget: BudgetFilter;
   sort: SortMode;
   search: string;
   partner: UserInfo | null;
   partnerLabels: Record<string, string>;
-  defaultCurrency: string;
   onOwnerChange: (owner: OwnerFilter) => void;
   onPriorityChange: (priority: Priority | null) => void;
-  onBudgetChange: (budget: BudgetFilter) => void;
   onSortChange: (sort: SortMode) => void;
   onSearchChange: (q: string) => void;
 }
@@ -33,15 +28,12 @@ const PRIORITIES: readonly Priority[] = [1, 2, 3, 4];
 export function FilterBar({
   owner,
   priority,
-  budget,
   sort,
   search,
   partner,
   partnerLabels,
-  defaultCurrency,
   onOwnerChange,
   onPriorityChange,
-  onBudgetChange,
   onSortChange,
   onSearchChange,
 }: FilterBarProps) {
@@ -122,7 +114,7 @@ export function FilterBar({
           aria-pressed={priority === null}
           onClick={() => onPriorityChange(null)}
         >
-          All P
+          All
         </button>
         {PRIORITIES.map((p) => {
           const meta = getPriorityMeta(p);
@@ -133,30 +125,11 @@ export function FilterBar({
               type="button"
               className={`chip${active ? ' is-active' : ''}`}
               aria-pressed={active}
+              aria-label={meta.label}
+              title={meta.label}
               onClick={() => onPriorityChange(active ? null : p)}
             >
-              {meta.emoji} {meta.shortLabel}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="chips-scroll" aria-label="Budget filter">
-        {BUDGET_OPTIONS.map((opt) => {
-          const active = budget === opt.value;
-          const label =
-            opt.value !== 'all' && opt.value !== 'none'
-              ? `${opt.label} ${defaultCurrency}`
-              : opt.label;
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              className={`chip chip--subtle${active ? ' is-active' : ''}`}
-              aria-pressed={active}
-              onClick={() => onBudgetChange(active && opt.value !== 'all' ? 'all' : opt.value)}
-            >
-              {label}
+              {meta.emoji}
             </button>
           );
         })}
