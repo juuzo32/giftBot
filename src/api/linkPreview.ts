@@ -1,10 +1,3 @@
-import type { NewGiftMediaInput } from '../types.ts';
-
-export interface LinkPreviewMetadata {
-  imageUrl: string | null;
-  title: string | null;
-}
-
 export const EXTERNAL_MEDIA_PREFIX = 'ext:';
 
 const PREVIEW_TIMEOUT_MS = 6500;
@@ -154,15 +147,13 @@ function parseTagAttributes(tagContent: string): Map<string, string> {
   return attrs;
 }
 
-function extractJsonLdMetadataFromNode(
+function extractJsonLdProductNamesFromNode(
   node: unknown,
-  productImages: string[],
-  otherImages: string[],
   productNames: string[],
 ): void {
   if (Array.isArray(node)) {
     for (const item of node) {
-      extractJsonLdMetadataFromNode(item, productImages, otherImages, productNames);
+      extractJsonLdProductNamesFromNode(item, productNames);
     }
     return;
   }
@@ -175,36 +166,12 @@ function extractJsonLdMetadataFromNode(
   const isProduct = types.some(
     (t) => typeof t === 'string' && t.toLowerCase() === 'product',
   );
-  const target = isProduct ? productImages : otherImages;
 
-  const pushImageVal = (val: unknown): void => {
-    if (typeof val === 'string' && val.trim().length > 0) {
-      target.push(val.trim());
-    } else if (Array.isArray(val)) {
-      for (const entry of val) {
-        pushImageVal(entry);
-      }
-    } else if (typeof val === 'object' && val !== null) {
-      const urlField = (val as Record<string, unknown>).url;
-      if (typeof urlField === 'string' && urlField.trim().length > 0) {
-        target.push(urlField.trim());
-      }
-    }
-  };
-
-  if ('image' in obj) {
-    pushImageVal(obj.image);
-  }
   if (isProduct && typeof obj.name === 'string' && obj.name.trim().length > 0) {
     productNames.push(obj.name.trim());
   }
   if ('@graph' in obj) {
-    extractJsonLdMetadataFromNode(
-      obj['@graph'],
-      productImages,
-      otherImages,
-      productNames,
-    );
+    extractJsonLdProductNamesFromNode(obj['@graph'], productNames);
   }
 }
 
@@ -221,7 +188,7 @@ function cleanPreviewTitle(raw: string, hostname: string): string | null {
     return null;
   }
 
-  const suffixMatch = /^(.*?)\s*[|–—-]\s*([^|–—-]+)$/.exec(cleaned);
+  const suffixMatch = /^(.*)(?:\s*[|–—]\s*|\s+-\s+)(.+)$/.exec(cleaned);
   if (suffixMatch !== null) {
     const prefix = suffixMatch[1].trim();
     const suffixToken = normalizeHostToken(suffixMatch[2]);
@@ -245,17 +212,7 @@ function cleanPreviewTitle(raw: string, hostname: string): string | null {
   return cleaned;
 }
 
-function extractHtmlPreviewCandidates(html: string): {
-  imageUrls: string[];
-  titleCandidates: string[];
-} {
-  const ogImages: string[] = [];
-  const twitterImages: string[] = [];
-  const linkImages: string[] = [];
-  const itempropImages: string[] = [];
-  const jsonLdProductImages: string[] = [];
-  const jsonLdOtherImages: string[] = [];
-
+function extractTitleCandidatesFromHtml(html: string): string[] {
   const ogTitles: string[] = [];
   const twitterTitles: string[] = [];
   const jsonLdProductNames: string[] = [];
@@ -271,29 +228,11 @@ function extractHtmlPreviewCandidates(html: string): {
     }
     const prop = attrs.get('property')?.toLowerCase();
     const name = attrs.get('name')?.toLowerCase();
-    const itemprop = attrs.get('itemprop')?.toLowerCase();
     const key = prop ?? name;
-    if (key === 'og:image' || key === 'og:image:secure_url') {
-      ogImages.push(content);
-    } else if (key === 'twitter:image' || key === 'twitter:image:src') {
-      twitterImages.push(content);
-    } else if (itemprop === 'image') {
-      itempropImages.push(content);
-    } else if (key === 'og:title') {
+    if (key === 'og:title') {
       ogTitles.push(content);
     } else if (key === 'twitter:title') {
       twitterTitles.push(content);
-    }
-  }
-
-  const linkRe = /<link\b([^>]*?)\/?>/gi;
-  let linkMatch: RegExpExecArray | null;
-  while ((linkMatch = linkRe.exec(html)) !== null) {
-    const attrs = parseTagAttributes(linkMatch[1]);
-    const rel = attrs.get('rel')?.toLowerCase();
-    const href = attrs.get('href');
-    if (rel === 'image_src' && href !== undefined && href.length > 0) {
-      linkImages.push(href);
     }
   }
 
@@ -307,12 +246,7 @@ function extractHtmlPreviewCandidates(html: string): {
     }
     try {
       const parsed = JSON.parse(rawJson) as unknown;
-      extractJsonLdMetadataFromNode(
-        parsed,
-        jsonLdProductImages,
-        jsonLdOtherImages,
-        jsonLdProductNames,
-      );
+      extractJsonLdProductNamesFromNode(parsed, jsonLdProductNames);
     } catch {
       // Ignore malformed JSON-LD blocks on third-party sites
     }
@@ -327,22 +261,12 @@ function extractHtmlPreviewCandidates(html: string): {
     }
   }
 
-  return {
-    imageUrls: [
-      ...ogImages,
-      ...twitterImages,
-      ...linkImages,
-      ...itempropImages,
-      ...jsonLdProductImages,
-      ...jsonLdOtherImages,
-    ],
-    titleCandidates: [
-      ...ogTitles,
-      ...twitterTitles,
-      ...jsonLdProductNames,
-      ...docTitles,
-    ],
-  };
+  return [
+    ...ogTitles,
+    ...twitterTitles,
+    ...jsonLdProductNames,
+    ...docTitles,
+  ];
 }
 
 function extractTitleFromCandidates(
@@ -386,29 +310,18 @@ async function readTextCapped(res: Response, maxBytes: number): Promise<string> 
   return text;
 }
 
-export function buildExternalMediaInput(imageUrl: string): NewGiftMediaInput {
-  return {
-    fileId: `${EXTERNAL_MEDIA_PREFIX}${imageUrl}`,
-    fileUniqueId: `${EXTERNAL_MEDIA_PREFIX}${imageUrl.slice(0, 240)}`,
-    mediaType: 'photo',
-    position: 0,
-  };
-}
-
 /**
- * Fetches a public web page and extracts a preview image URL and page title from
- * OpenGraph / Twitter Card / JSON-LD / `<title>` metadata (or returns direct
- * `image/*` URLs with a `null` title). Returns `{ imageUrl: null, title: null }`
- * when no preview is found or when the remote fetch fails/times out.
+ * Fetches a public web page and extracts a clean page title from OpenGraph /
+ * Twitter Card / JSON-LD Product / `<title>` metadata. Returns `null` when no
+ * usable HTML title is found or when the remote fetch fails/times out.
  */
-export async function extractLinkPreview(
+export async function extractLinkTitle(
   rawUrl: string,
   fetchFn: typeof fetch = fetch,
-): Promise<LinkPreviewMetadata> {
-  const empty: LinkPreviewMetadata = { imageUrl: null, title: null };
+): Promise<string | null> {
   const initialUrl = isPublicHttpUrl(rawUrl);
   if (initialUrl === null) {
-    return empty;
+    return null;
   }
 
   const doFetch = async (userAgent: string): Promise<Response> =>
@@ -419,7 +332,7 @@ export async function extractLinkPreview(
       headers: {
         'user-agent': userAgent,
         accept:
-          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'accept-language': 'ro-RO,ro;q=0.9,en-US;q=0.8,en;q=0.7,ru;q=0.6',
       },
     });
@@ -432,65 +345,36 @@ export async function extractLinkPreview(
       res = await doFetch(FALLBACK_BOT_USER_AGENT);
     }
   } catch (err) {
-    console.warn(`[giftbot] Link preview fetch failed for ${initialUrl.hostname}:`, err);
-    return empty;
+    console.warn(`[giftbot] Link title fetch failed for ${initialUrl.hostname}:`, err);
+    return null;
   }
 
   if (!res.ok) {
     console.warn(
-      `[giftbot] Link preview fetch returned HTTP ${res.status} for ${initialUrl.hostname}`,
+      `[giftbot] Link title fetch returned HTTP ${res.status} for ${initialUrl.hostname}`,
     );
-    return empty;
+    return null;
   }
 
   const finalRawUrl = res.url && res.url.length > 0 ? res.url : initialUrl.toString();
   const finalUrl = isPublicHttpUrl(finalRawUrl);
   if (finalUrl === null) {
-    return empty;
+    return null;
   }
 
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-  if (contentType.startsWith('image/')) {
-    return { imageUrl: finalUrl.toString(), title: null };
-  }
-
   if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
-    return empty;
+    return null;
   }
 
   let html: string;
   try {
     html = await readTextCapped(res, MAX_HTML_BYTES);
   } catch (err) {
-    console.warn(`[giftbot] Link preview body read failed for ${finalUrl.hostname}:`, err);
-    return empty;
+    console.warn(`[giftbot] Link title body read failed for ${finalUrl.hostname}:`, err);
+    return null;
   }
 
-  const { imageUrls, titleCandidates } = extractHtmlPreviewCandidates(html);
-  let imageUrl: string | null = null;
-  for (const candidate of imageUrls) {
-    try {
-      const resolved = new URL(candidate, finalUrl).toString();
-      const validated = isPublicHttpUrl(resolved);
-      if (validated !== null) {
-        imageUrl = validated.toString();
-        break;
-      }
-    } catch {
-      // Ignore malformed candidate URL and try next metadata tag
-    }
-  }
-
-  const title = extractTitleFromCandidates(titleCandidates, finalUrl.hostname);
-  return { imageUrl, title };
-}
-
-/**
- * Fetches a public web page and extracts only its preview image URL.
- */
-export async function extractLinkPreviewImage(
-  rawUrl: string,
-  fetchFn: typeof fetch = fetch,
-): Promise<string | null> {
-  return (await extractLinkPreview(rawUrl, fetchFn)).imageUrl;
+  const titleCandidates = extractTitleCandidatesFromHtml(html);
+  return extractTitleFromCandidates(titleCandidates, finalUrl.hostname);
 }

@@ -946,7 +946,7 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
     }
   });
 
-  it('extracts og:image preview photos and page titles for URL gifts in /add, #gift auto-save, and capture prompt callbacks', async () => {
+  it('extracts page titles for link-only captures and never auto-attaches preview photos from links', async () => {
     const h = createHarness();
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request) => {
@@ -959,13 +959,13 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
       }
       if (target.includes('preview.example/lamp')) {
         return new Response(
-          '<html><head><meta name="twitter:image" content="https://cdn.preview.example/lamp.png"></head></html>',
+          '<html><head><meta name="twitter:title" content="Warm Desk Lamp"><meta name="twitter:image" content="https://cdn.preview.example/lamp.png"></head></html>',
           { status: 200, headers: { 'content-type': 'text/html' } },
         );
       }
       if (target.includes('preview.example/book')) {
         return new Response(
-          '<html><head><meta property="og:image" content="https://cdn.preview.example/book.webp"></head></html>',
+          '<html><head><meta property="og:title" content="Hardcover Design Book"><meta property="og:image" content="https://cdn.preview.example/book.webp"></head></html>',
           { status: 200, headers: { 'content-type': 'text/html' } },
         );
       }
@@ -985,22 +985,20 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
     }) as typeof globalThis.fetch;
 
     try {
-      // 1. /add with explicit title + URL extracts og:image and preserves explicit user title
+      // 1. /add with explicit title + URL preserves explicit user title and does not attach og:image
       await h.sendGroupMessage(ALICE, '/add Ceramic mug https://preview.example/mug 250 MDL');
 
-      // 2. #gift auto-save with URL extracts twitter:image
-      await h.sendGroupMessage(ALICE, 'Desk lamp https://preview.example/lamp #gift');
+      // 2. #gift auto-save with bare URL extracts twitter:title and attaches no photo
+      await h.sendGroupMessage(ALICE, 'https://preview.example/lamp #gift');
 
-      // 3. Prompt callback cp:u: with URL extracts og:image and falls back to sendMessage when ext sendPhoto fails
-      const promptSrcId = await h.sendGroupMessage(ALICE, 'Cool book https://preview.example/book');
+      // 3. Prompt callback cp:u: with bare URL extracts og:title and notifies via sendMessage (no sendPhoto)
+      const promptSrcId = await h.sendGroupMessage(ALICE, 'https://preview.example/book');
       h.clearCalls();
-      h.failNextMethod('sendPhoto', 400, 'Bad Request: wrong file identifier/HTTP URL specified');
       await h.tapCallback(ALICE, GROUP_ID, 'supergroup', 5000, `cp:u:${promptSrcId}`);
-      const failedPhotoAttempt = getLastCall(h.calls, 'sendPhoto');
-      assert.equal(failedPhotoAttempt.payload.photo, 'https://cdn.preview.example/book.webp');
-      const fallbackNotify = getLastCall(h.calls, 'sendMessage');
-      assert.match(String(fallbackNotify.payload.text), /A new gift was added by Alice/);
-      assert.match(String(fallbackNotify.payload.text), /Cool book/);
+      assert.equal(h.calls.filter((c) => c.method === 'sendPhoto').length, 0);
+      const notifyMsg = getLastCall(h.calls, 'sendMessage');
+      assert.match(String(notifyMsg.payload.text), /A new gift was added by Alice/);
+      assert.match(String(notifyMsg.payload.text), /Hardcover Design Book/);
 
       // 4. Bare URL capture extracts page title when available, and falls back to URL slug when absent
       await h.sendGroupMessage(
@@ -1014,9 +1012,12 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
 
       const listed = await h.repos.gifts.listGroupGifts({ pageSize: 10 });
       assert.equal(listed.total, 5);
+      assert.ok(listed.items.every((g) => g.media.length === 0));
 
       const byUrl = new Map(listed.items.map((g) => [g.url, g]));
       assert.equal(byUrl.get('https://preview.example/mug')?.title, 'Ceramic mug');
+      assert.equal(byUrl.get('https://preview.example/lamp')?.title, 'Warm Desk Lamp');
+      assert.equal(byUrl.get('https://preview.example/book')?.title, 'Hardcover Design Book');
       assert.equal(
         byUrl.get('https://enter.online/aparate-de-coafat/ondulatoare/remington-ci5538-cilindrica-black')?.title,
         'Ondulator de păr Remington Ci5538 Cilindrică/ Black',
@@ -1025,17 +1026,6 @@ describe('Capture inbox, immediate prompt cleanup & album coalescing', () => {
         byUrl.get('https://notitle.example/remington-ci5538-cilindrica-black')?.title,
         'remington ci5538 cilindrica black (notitle.example)',
       );
-
-      const mediaFileIds = listed.items
-        .map((g) => g.media[0]?.file_id)
-        .filter((id): id is string => id !== undefined)
-        .sort();
-      assert.deepEqual(mediaFileIds, [
-        'ext:https://cdn.preview.example/book.webp',
-        'ext:https://cdn.preview.example/lamp.png',
-        'ext:https://cdn.preview.example/mug.jpg',
-        'ext:https://enter.online/cdn/curler.jpg',
-      ]);
     } finally {
       globalThis.fetch = originalFetch;
       h.close();

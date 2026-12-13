@@ -7,8 +7,6 @@ import {
 } from './auth.ts';
 import {
   EXTERNAL_MEDIA_PREFIX,
-  buildExternalMediaInput,
-  extractLinkPreviewImage,
   isPublicHttpUrl,
 } from './linkPreview.ts';
 import { normalizeUrl, parsePriceInput } from '../bot/format.ts';
@@ -1123,12 +1121,6 @@ export async function handleApiRequest(
         initialMedia = parsedPhotos.media;
       }
 
-      if (initialMedia.length === 0 && giftUrl !== null) {
-        const previewImageUrl = await extractLinkPreviewImage(giftUrl, fetchFn);
-        if (previewImageUrl !== null) {
-          initialMedia = [buildExternalMediaInput(previewImageUrl)];
-        }
-      }
       const mediaArg = initialMedia.length > 0 ? initialMedia : undefined;
 
       const gift =
@@ -1615,21 +1607,9 @@ export async function handleApiRequest(
 
       if (addPhotos.length > 0) {
         await repos.gifts.attachVisibleMedia(requesterId, giftId, addPhotos);
-      } else if (
-        patch.url !== undefined &&
-        patch.url !== null &&
-        patch.url !== existing.url &&
-        remainingPhotoCount === 0
-      ) {
-        const previewImageUrl = await extractLinkPreviewImage(patch.url, fetchFn);
-        if (previewImageUrl !== null) {
-          await repos.gifts.attachVisibleMedia(requesterId, giftId, [
-            buildExternalMediaInput(previewImageUrl),
-          ]);
-        }
       }
 
-      if (removeMediaIds.length > 0 || addPhotos.length > 0 || patch.url !== undefined) {
+      if (removeMediaIds.length > 0 || addPhotos.length > 0) {
         const reloaded = await repos.gifts.getVisibleGiftById(requesterId, giftId);
         if (reloaded !== null) {
           updated = reloaded;

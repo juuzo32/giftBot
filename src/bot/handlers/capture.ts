@@ -16,10 +16,7 @@ import {
 } from '../format.ts';
 import { tryDeleteMessage, trySetReaction } from '../cleanup.ts';
 import { notifyGroupGiftAdded } from '../notify.ts';
-import {
-  buildExternalMediaInput,
-  extractLinkPreview,
-} from '../../api/linkPreview.ts';
+import { extractLinkTitle } from '../../api/linkPreview.ts';
 
 const PENDING_CAPTURE_TTL_SECONDS = 600;
 const EPHEMERAL_CONFIRM_TTL_SECONDS = 30;
@@ -398,23 +395,16 @@ async function notifyGroupGiftCreated(
   });
 }
 
-async function resolveLinkPreviewEnrichment(
+async function resolveUrlDerivedTitle(
   url: string | null,
-  media: ReadonlyArray<NewGiftMediaInput>,
   fallbackTitle: string,
   isUrlDerivedTitle: boolean,
-): Promise<{ media: NewGiftMediaInput[]; title: string }> {
-  if (url === null || (media.length > 0 && !isUrlDerivedTitle)) {
-    return { media: [...media], title: fallbackTitle };
+): Promise<string> {
+  if (url === null || !isUrlDerivedTitle) {
+    return fallbackTitle;
   }
-  const preview = await extractLinkPreview(url);
-  const finalMedia =
-    media.length === 0 && preview.imageUrl !== null
-      ? [buildExternalMediaInput(preview.imageUrl)]
-      : [...media];
-  const finalTitle =
-    isUrlDerivedTitle && preview.title !== null ? preview.title : fallbackTitle;
-  return { media: finalMedia, title: finalTitle };
+  const fetchedTitle = await extractLinkTitle(url);
+  return fetchedTitle ?? fallbackTitle;
 }
 
 async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
@@ -449,9 +439,8 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
     return;
   }
 
-  const enriched = await resolveLinkPreviewEnrichment(
+  const resolvedTitle = await resolveUrlDerivedTitle(
     candidate.url,
-    media,
     candidate.title,
     candidate.isUrlDerivedTitle,
   );
@@ -460,7 +449,7 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
     ownerType: 'user',
     ownerUserId: ctx.from.id,
     addedByUserId: ctx.from.id,
-    title: enriched.title,
+    title: resolvedTitle,
     notes: candidate.notes,
     priority: 3,
     priceMinor: candidate.priceMinor,
@@ -470,7 +459,7 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
     sourceChatId: ctx.chat.id,
     sourceMessageId,
     mediaGroupId: ctx.msg.media_group_id ?? null,
-    media: enriched.media,
+    media: [...media],
   });
 
   if (ctx.msg.media_group_id !== undefined) {
@@ -497,9 +486,8 @@ async function saveOrCoalesceGroupGift(
     throw new Error('Missing required message context on group auto-capture');
   }
 
-  const enriched = await resolveLinkPreviewEnrichment(
+  const resolvedTitle = await resolveUrlDerivedTitle(
     candidate.url,
-    media,
     candidate.title,
     candidate.isUrlDerivedTitle,
   );
@@ -507,7 +495,7 @@ async function saveOrCoalesceGroupGift(
     ownerType: 'user',
     ownerUserId: ctx.from.id,
     addedByUserId: ctx.from.id,
-    title: enriched.title,
+    title: resolvedTitle,
     notes: candidate.notes,
     priority: 3,
     priceMinor: candidate.priceMinor,
@@ -517,7 +505,7 @@ async function saveOrCoalesceGroupGift(
     sourceChatId: ctx.chat.id,
     sourceMessageId: ctx.msg.message_id,
     mediaGroupId,
-    media: enriched.media,
+    media: [...media],
   });
 
   if (mediaGroupId !== null) {
@@ -544,7 +532,7 @@ async function saveOrCoalesceGroupGift(
     currency?: string | null;
   } = {};
   if (!candidate.isGenericTitle && GENERIC_MEDIA_TITLES.has(gift.title)) {
-    patch.title = enriched.title;
+    patch.title = resolvedTitle;
   }
   if (gift.notes === null && candidate.notes !== null) {
     patch.notes = candidate.notes;
@@ -621,9 +609,8 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
 
     const ownerType = ownerChoice === 's' ? 'shared' : 'user';
     const ownerUserId = ownerChoice === 's' ? null : ctx.from.id;
-    const enriched = await resolveLinkPreviewEnrichment(
+    const resolvedTitle = await resolveUrlDerivedTitle(
       session.url,
-      session.media,
       session.title,
       session.isUrlDerivedTitle ?? false,
     );
@@ -632,7 +619,7 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
       ownerType,
       ownerUserId,
       addedByUserId: ctx.from.id,
-      title: enriched.title,
+      title: resolvedTitle,
       notes: session.notes,
       priority: 3,
       priceMinor: session.priceMinor,
@@ -642,7 +629,7 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
       sourceChatId: session.chatId,
       sourceMessageId: session.sourceMessageId,
       mediaGroupId: session.mediaGroupId,
-      media: enriched.media,
+      media: [...session.media],
     });
 
     if (session.mediaGroupId !== null) {

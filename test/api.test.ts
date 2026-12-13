@@ -4,8 +4,7 @@ import { describe, it } from 'node:test';
 import type { BotFullInfo } from 'grammy/types';
 import { verifyInitData } from '../src/api/auth.ts';
 import {
-  extractLinkPreview,
-  extractLinkPreviewImage,
+  extractLinkTitle,
   isPublicHttpUrl,
 } from '../src/api/linkPreview.ts';
 import { createRepositories } from '../src/db/client.ts';
@@ -710,7 +709,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
     }
   });
 
-  it('extracts link preview photos (og:image / twitter:image), proxies ext: media, and enforces SSRF protection', async () => {
+  it('enforces SSRF protection, does not auto-attach link preview photos, and still proxies legacy ext: media safely', async () => {
     // Unit-check SSRF URL validation
     for (const blocked of [
       'http://localhost/img.png',
@@ -727,76 +726,37 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       assert.equal(isPublicHttpUrl(blocked), null, `Expected SSRF URL to be blocked: ${blocked}`);
     }
     assert.ok(isPublicHttpUrl('https://shop.example/product') !== null);
+    assert.equal(await extractLinkTitle('http://127.0.0.1/secret'), null);
 
-    // Unit-check og:image parsing (reversed attributes, relative URL, HTML entities) & direct image URL
-    const htmlFetch: typeof fetch = async (input) => {
-      const target = String(input);
-      if (target === 'https://shop.example/item') {
-        return new Response(
-          '<html><head><meta content="/cdn/img.jpg?w=800&amp;q=90" property="og:image"></head></html>',
-          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
-        );
-      }
-      if (target === 'https://shop.example/twitter-only') {
-        return new Response(
-          '<html><head><meta name="twitter:image" content="https://cdn.example/tw.png"></head></html>',
-          { status: 200, headers: { 'content-type': 'text/html' } },
-        );
-      }
-      if (target === 'https://cdn.example/direct.webp') {
-        return new Response(new Uint8Array([9, 8, 7]), {
-          status: 200,
-          headers: { 'content-type': 'image/webp' },
-        });
-      }
-      return new Response('not found', { status: 404 });
-    };
-
-    assert.equal(
-      await extractLinkPreviewImage('https://shop.example/item', htmlFetch),
-      'https://shop.example/cdn/img.jpg?w=800&q=90',
-    );
-    assert.equal(
-      await extractLinkPreviewImage('https://shop.example/twitter-only', htmlFetch),
-      'https://cdn.example/tw.png',
-    );
-    assert.equal(
-      await extractLinkPreviewImage('https://cdn.example/direct.webp', htmlFetch),
-      'https://cdn.example/direct.webp',
-    );
-    assert.equal(await extractLinkPreviewImage('http://127.0.0.1/secret', htmlFetch), null);
-
-    // End-to-end API POST + PATCH + GET /api/media/:id for ext: preview photo
     const handle = createTestDb();
     try {
       const repos = createRepositories(handle.db);
       const env = makeEnv(handle.db);
       const aliceAuth = buildSignedInitData(ALICE_USER, { chat_type: 'supergroup' });
 
+      let htmlFetchCount = 0;
       const mockPreviewFetch: typeof fetch = async (input) => {
         const target = String(input);
-        if (target === 'https://store.example/camera') {
-          return new Response(
-            '<html><head><meta property="og:image" content="https://cdn.store.example/cam.jpg"></head></html>',
-            { status: 200, headers: { 'content-type': 'text/html' } },
-          );
-        }
         if (target === 'https://cdn.store.example/cam.jpg') {
           return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
             status: 200,
             headers: { 'content-type': 'image/jpeg' },
           });
         }
-        if (target === 'https://store.example/lens') {
-          return new Response(
-            '<html><head><link rel="image_src" href="https://cdn.store.example/lens.png"></head></html>',
-            { status: 200, headers: { 'content-type': 'text/html' } },
-          );
+        if (target.startsWith('https://api.telegram.org/')) {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
         }
-        return new Response('not found', { status: 404 });
+        htmlFetchCount += 1;
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.store.example/cam.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
       };
 
-      // POST /api/gifts extracts og:image and stores ext: photo
+      // POST /api/gifts with url does NOT auto-attach link preview photos
       const createRes = await callApi(env, '/api/gifts', aliceAuth, {
         method: 'POST',
         body: {
@@ -810,10 +770,35 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       const created = (await createRes.json()) as {
         gift: { id: number; media: Array<{ id: number; url: string }> };
       };
-      assert.equal(created.gift.media.length, 1);
+      assert.equal(created.gift.media.length, 0);
+      assert.equal(htmlFetchCount, 0);
 
-      // Signed /api/media/:id streams ext: image with private cache-control & nosniff
-      const proxyRes = await callApi(env, created.gift.media[0].url, null, {
+      // PATCH /api/gifts/:id adding URL does NOT auto-attach link preview photos either
+      const patchRes = await callApi(env, `/api/gifts/${created.gift.id}`, aliceAuth, {
+        method: 'PATCH',
+        body: { url: 'https://store.example/lens' },
+        fetchFn: mockPreviewFetch,
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = (await patchRes.json()) as { gift: { media: Array<{ id: number }> } };
+      assert.equal(patched.gift.media.length, 0);
+      assert.equal(htmlFetchCount, 0);
+
+      // Legacy ext: media row attached directly is still streamed with signed /api/media/:id
+      const legacyMedia = await repos.gifts.attachMedia(created.gift.id, [
+        {
+          fileId: 'ext:https://cdn.store.example/cam.jpg',
+          fileUniqueId: 'ext:cam_legacy',
+          mediaType: 'photo',
+        },
+      ]);
+      const detail = (
+        await (await callApi(env, `/api/gifts/${created.gift.id}`, aliceAuth)).json()
+      ) as { gift: { media: Array<{ id: number; url: string }> } };
+      const legacyItem = detail.gift.media.find((m) => m.id === legacyMedia[0].id);
+      assert.ok(legacyItem);
+
+      const proxyRes = await callApi(env, legacyItem.url, null, {
         fetchFn: mockPreviewFetch,
       });
       assert.equal(proxyRes.status, 200);
@@ -822,26 +807,8 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       assert.equal(proxyRes.headers.get('x-content-type-options'), 'nosniff');
       assert.deepEqual([...new Uint8Array(await proxyRes.arrayBuffer())], [0xff, 0xd8, 0xff, 0xe0]);
 
-      // PATCH /api/gifts/:id adding URL to a gift with 0 photos extracts preview photo
-      const noUrlRes = await callApi(env, '/api/gifts', aliceAuth, {
-        method: 'POST',
-        body: { title: 'Camera Lens', owner: 'mine' },
-        fetchFn: mockPreviewFetch,
-      });
-      const noUrlGift = ((await noUrlRes.json()) as { gift: { id: number; media: unknown[] } }).gift;
-      assert.equal(noUrlGift.media.length, 0);
-
-      const patchRes = await callApi(env, `/api/gifts/${noUrlGift.id}`, aliceAuth, {
-        method: 'PATCH',
-        body: { url: 'https://store.example/lens' },
-        fetchFn: mockPreviewFetch,
-      });
-      assert.equal(patchRes.status, 200);
-      const patched = (await patchRes.json()) as { gift: { media: Array<{ id: number }> } };
-      assert.equal(patched.gift.media.length, 1);
-
       // SSRF guard in /api/media/:id blocks private ext: URLs with 403
-      const ssrfMedia = await repos.gifts.attachMedia(noUrlGift.id, [
+      const ssrfMedia = await repos.gifts.attachMedia(created.gift.id, [
         {
           fileId: 'ext:http://169.254.169.254/latest/meta-data/',
           fileUniqueId: 'ext:ssrf_test',
@@ -849,7 +816,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
         },
       ]);
       const ssrfDetail = (
-        await (await callApi(env, `/api/gifts/${noUrlGift.id}`, aliceAuth)).json()
+        await (await callApi(env, `/api/gifts/${created.gift.id}`, aliceAuth)).json()
       ) as { gift: { media: Array<{ id: number; url: string }> } };
       const ssrfItem = ssrfDetail.gift.media.find((m) => m.id === ssrfMedia[ssrfMedia.length - 1].id);
       assert.ok(ssrfItem);
@@ -888,31 +855,26 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       let failNextSendPhoto = false;
       let throwNextSendMessage = false;
 
+      const pngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const pngDataUrl = `data:image/png;base64,${pngBase64}`;
+
       const mockFetch: typeof fetch = async (input, init) => {
         const target = String(input);
-        if (target === 'https://shop.example/watch') {
-          return new Response(
-            '<html><head><meta property="og:image" content="https://cdn.shop.example/watch.jpg"></head></html>',
-            { status: 200, headers: { 'content-type': 'text/html' } },
-          );
-        }
-        if (target === 'https://shop.example/broken-img') {
-          return new Response(
-            '<html><head><meta property="og:image" content="https://cdn.shop.example/blocked.jpg"></head></html>',
-            { status: 200, headers: { 'content-type': 'text/html' } },
-          );
-        }
         const tgMatch = /^https:\/\/api\.telegram\.org\/bot[^/]+\/(sendMessage|sendPhoto)$/.exec(
           target,
         );
         if (tgMatch !== null) {
           const method = tgMatch[1];
-          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          const body: Record<string, unknown> =
+            init?.body instanceof FormData
+              ? Object.fromEntries(Array.from(init.body.entries()).map(([k, v]) => [k, v]))
+              : (JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
           tgCalls.push({ method, body });
           if (method === 'sendPhoto' && failNextSendPhoto) {
             failNextSendPhoto = false;
             return new Response(
-              JSON.stringify({ ok: false, error_code: 400, description: 'failed to get HTTP URL content' }),
+              JSON.stringify({ ok: false, error_code: 400, description: 'failed to send photo' }),
               { status: 400, headers: { 'content-type': 'application/json' } },
             );
           }
@@ -964,7 +926,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
         ],
       });
 
-      // 2. Group gift with og:image -> sendPhoto with stripped external URL
+      // 2. Group gift with url + uploaded photo -> sendPhoto multipart (no link image auto-detection)
       tgCalls.length = 0;
       const res2 = await callApi(env, '/api/gifts', aliceAuth, {
         method: 'POST',
@@ -973,6 +935,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
           owner: 'mine',
           priority: 2,
           url: 'https://shop.example/watch',
+          photos: [pngDataUrl],
         },
         fetchFn: mockFetch,
       });
@@ -981,12 +944,12 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
 
       assert.equal(tgCalls.length, 1);
       assert.equal(tgCalls[0].method, 'sendPhoto');
-      assert.equal(tgCalls[0].body.chat_id, GROUP_ID);
-      assert.equal(tgCalls[0].body.photo, 'https://cdn.shop.example/watch.jpg');
+      assert.equal(tgCalls[0].body.chat_id, String(GROUP_ID));
+      assert.ok(tgCalls[0].body.photo instanceof Blob);
       assert.match(String(tgCalls[0].body.caption), /A new gift was added by Ally/);
       assert.match(String(tgCalls[0].body.caption), /Classic Watch/);
       assert.match(String(tgCalls[0].body.caption), /shop\.example/);
-      assert.deepEqual(tgCalls[0].body.reply_markup, {
+      assert.deepEqual(JSON.parse(String(tgCalls[0].body.reply_markup)), {
         inline_keyboard: [
           [
             {
@@ -997,7 +960,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
         ],
       });
 
-      // 3. Group gift with external image that Telegram fails to fetch -> falls back to sendMessage
+      // 3. Group gift with uploaded photo when Telegram sendPhoto fails -> falls back to sendMessage
       tgCalls.length = 0;
       failNextSendPhoto = true;
       const res3 = await callApi(env, '/api/gifts', aliceAuth, {
@@ -1005,7 +968,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
         body: {
           title: 'Silk Scarf',
           owner: 'shared',
-          url: 'https://shop.example/broken-img',
+          photos: [pngDataUrl],
         },
         fetchFn: mockFetch,
       });
@@ -1188,8 +1151,8 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
     }
   });
 
-  it('supports uploaded photos on POST/PATCH, multipart Telegram sendPhoto, and JSON-LD / 403 retry link previews', async () => {
-    // 1. JSON-LD Product.image & 403 -> facebookexternalhit retry fallback
+  it('supports uploaded photos on POST/PATCH, multipart Telegram sendPhoto, and JSON-LD / 403 retry link titles', async () => {
+    // 1. JSON-LD Product.name & 403 -> facebookexternalhit retry fallback
     let seenUserAgents: string[] = [];
     const retryAndJsonLdFetch: typeof fetch = async (input, init) => {
       const target = String(input);
@@ -1200,18 +1163,18 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
           return new Response('Forbidden', { status: 403 });
         }
         return new Response(
-          '<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","image":["https://cdn.cf-store.example/curler.jpg"]}</script></head></html>',
+          '<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Remington Curler Pro | cf-store.example"}</script></head></html>',
           { status: 200, headers: { 'content-type': 'text/html' } },
         );
       }
       return new Response('not found', { status: 404 });
     };
 
-    const jsonLdImg = await extractLinkPreviewImage(
+    const jsonLdTitle = await extractLinkTitle(
       'https://cf-store.example/curler',
       retryAndJsonLdFetch,
     );
-    assert.equal(jsonLdImg, 'https://cdn.cf-store.example/curler.jpg');
+    assert.equal(jsonLdTitle, 'Remington Curler Pro');
     assert.equal(seenUserAgents.length, 2);
     assert.match(seenUserAgents[1], /facebookexternalhit/);
 
@@ -1324,7 +1287,7 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
     }
   });
 
-  it('extracts and cleans page titles with extractLinkPreview (og:title, twitter:title, JSON-LD, <title>, and fallbacks)', async () => {
+  it('extracts and cleans page titles with extractLinkTitle (og:title, twitter:title, JSON-LD, <title>, and fallbacks)', async () => {
     const previewFetch: typeof fetch = async (input) => {
       const target = String(input);
       if (target === 'https://enter.online/aparate/remington-ci5538-cilindrica-black') {
@@ -1366,55 +1329,37 @@ describe('Mini App REST API, Spoiler Isolation, Claims, Media Proxy & Assets', (
       return new Response('not found', { status: 404 });
     };
 
-    assert.deepEqual(
-      await extractLinkPreview(
+    assert.equal(
+      await extractLinkTitle(
         'https://enter.online/aparate/remington-ci5538-cilindrica-black',
         previewFetch,
       ),
-      {
-        imageUrl: 'https://enter.online/img/curler.jpg',
-        title: 'Ondulator de păr Remington Ci5538 Cilindrică/ Black',
-      },
+      'Ondulator de păr Remington Ci5538 Cilindrică/ Black',
     );
 
-    assert.deepEqual(
-      await extractLinkPreview('https://audio.example/headphones', previewFetch),
-      {
-        imageUrl: null,
-        title: 'Sony WH-1000XM5 - Black',
-      },
+    assert.equal(
+      await extractLinkTitle('https://audio.example/headphones', previewFetch),
+      'Sony WH-1000XM5 - Black',
     );
 
-    assert.deepEqual(
-      await extractLinkPreview('https://shop.example/jsonld', previewFetch),
-      {
-        imageUrl: null,
-        title: 'Mechanical Keyboard',
-      },
+    assert.equal(
+      await extractLinkTitle('https://shop.example/jsonld', previewFetch),
+      'Mechanical Keyboard',
     );
 
-    assert.deepEqual(
-      await extractLinkPreview('https://blog.example/doc-title', previewFetch),
-      {
-        imageUrl: null,
-        title: 'Minimalist Desk Lamp & Clock',
-      },
+    assert.equal(
+      await extractLinkTitle('https://blog.example/doc-title', previewFetch),
+      'Minimalist Desk Lamp & Clock',
     );
 
-    assert.deepEqual(
-      await extractLinkPreview('https://blocked.example/item', previewFetch),
-      {
-        imageUrl: null,
-        title: null,
-      },
+    assert.equal(
+      await extractLinkTitle('https://blocked.example/item', previewFetch),
+      null,
     );
 
-    assert.deepEqual(
-      await extractLinkPreview('https://cdn.example/photo.png', previewFetch),
-      {
-        imageUrl: 'https://cdn.example/photo.png',
-        title: null,
-      },
+    assert.equal(
+      await extractLinkTitle('https://cdn.example/photo.png', previewFetch),
+      null,
     );
   });
 });
