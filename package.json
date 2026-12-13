@@ -8,8 +8,8 @@
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "db:migrate:local": "wrangler d1 migrations apply giftbot --local",
-    "db:migrate:remote": "wrangler d1 migrations apply giftbot --remote",
+    "db:migrate:local": "wrangler d1 migrations apply giftbot-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply giftbot-db --remote",
     "webhook:setup": "node scripts/set-webhook.mjs"
   },
   "dependencies": {

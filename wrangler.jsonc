@@ -6,8 +6,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "giftbot",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_name": "giftbot-db",
+      "database_id": "06728939-2afe-4806-b6ad-805485b37405",
       "migrations_dir": "migrations"
     }
   ],
