@@ -1,13 +1,20 @@
-# Couple's Telegram Gift-List Bot (Phase 1)
+# Couple's Telegram Gift-List Bot
 
-A private, 2-user Telegram gift-list bot built with **TypeScript + grammY** and hosted on **Cloudflare Workers + Cloudflare D1** ($0/month Free Tier, no credit card required).
+A private, 2-user Telegram gift-list bot built with **TypeScript + grammY** and hosted on **Cloudflare Workers + Cloudflare D1** ($0/month Free Tier, no credit card required). Currently live with **Phase 1**, transitioning next to a **Mini-App-First** architecture (**Preact + Vite** hosted on Cloudflare Workers Static Assets).
 
-## Key Features (Phase 1)
+## Key Features (Phase 1 — Live)
 
 - **Shared Group Wishlist**: Auto-prompts to save links, photos/albums, forwarded items, and `#gift` messages in your couple's private group, or add items directly with `/add`.
+- **Zero-Clutter Group Cleanup**: Single-window panels with `[✖️ Close]`, automatic deletion of user commands and `ForceReply` edit prompts/replies, `🎉`/`👍` emoji reactions, and auto-sweeping of expired capture prompts.
 - **Priority & Price Sorting**: Sort by priority (`P1`–`P4`), newest, or price, and filter by partner or shared couple gifts via inline buttons (`/list`).
 - **Spoiler-Free Secret Claiming (DM-Only)**: Claim gifts, mark them purchased, add private buyer notes, or mark them given in private DM (`/shop`, `/claimed`). Claims are never shown in group views, and a partner can never view or claim items on their own wishlist.
 - **Fail-Closed Security**: Constant-time `X-Telegram-Bot-Api-Secret-Token` webhook verification, strict 2-user + 1-group allowlist, automatic leaving of unauthorized groups, and group-chat spoiler guardrails for `/shop`, `/claimed`, and `/secret`.
+
+## Planned Direction: Mini-App-First (Next)
+
+- **Chat = Capture Inbox + 1-Button Launchers**: Send a gift name, URL, photo/album, forward, or `/add` in chat (the bot saves it, deletes its prompt, and reacts `🎉`); slash commands (`/app`, `/list`, `/shop`, `/claimed`) become clean 1-button launchers that open the Mini App directly to the matching tab.
+- **Mini App (Preact + Vite on Workers Static Assets) = All Main Features**: Visual 2-column gallery with Telegram photo thumbnails, priority/budget/tag/search/sort filters, an in-app `+ Add Gift` modal, detail bottom sheet with 1-tap priority/edit/delete, server-enforced DM Secret Shop & Claimed tracker, Secret Surprise Ideas, Key Dates & reminders, Partner Prefs/Sizing, Gifted History, Random Picker, and Settings.
+- **Security & Cost**: Same $0/month Worker + D1, cryptographic HMAC-SHA256 `initData` authentication, server-side `chat_type` spoiler isolation, and signed `/api/media/:id` photo proxy (zero R2/blob storage).
 
 ## Prerequisites
 
