@@ -13,6 +13,7 @@ import {
   escapeHtml,
   formatDmGiftCardHtml,
 } from '../format.ts';
+import { replaceGroupPanel, tryDeleteMessage } from '../cleanup.ts';
 
 const SHOP_PAGE_SIZE = 5;
 
@@ -109,6 +110,8 @@ function buildSettingsMessage(settings: GroupSettingsRow): {
       `cfg:cur:${cur}`,
     );
   }
+
+  kb.row().text('✖️ Close', 'ui:close');
 
   return { text: lines.join('\n'), reply_markup: kb };
 }
@@ -243,14 +246,19 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       'Each partner should tap the button below once so secret claiming works in private DM.',
     ];
 
-    const kb = new InlineKeyboard().url(
-      '🔒 Start Private DM',
-      `https://t.me/${botUsername}?start=pair`,
-    );
-    await ctx.reply(lines.join('\n'), {
+    const kb = new InlineKeyboard()
+      .url('🔒 Start Private DM', `https://t.me/${botUsername}?start=pair`)
+      .text('✖️ Close', 'ui:close');
+    if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
+      await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
+    }
+    const sent = await ctx.reply(lines.join('\n'), {
       parse_mode: 'HTML',
       reply_markup: kb,
     });
+    if (ctx.chat.id === ctx.activeGroupId) {
+      await replaceGroupPanel(ctx, sent.message_id);
+    }
   });
 
   bot.command('help', async (ctx) => {
@@ -288,16 +296,46 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       '',
       '🔒 Secret claiming (/shop, /claimed) works only in private DM so surprises stay hidden.',
     ];
-    await ctx.reply(groupHelp.join('\n'), { parse_mode: 'HTML' });
+    if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
+      await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
+    }
+    const sent = await ctx.reply(groupHelp.join('\n'), {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().text('✖️ Close', 'ui:close'),
+    });
+    if (ctx.chat.id === ctx.activeGroupId) {
+      await replaceGroupPanel(ctx, sent.message_id);
+    }
   });
 
   bot.command('settings', async (ctx) => {
     const settings = await getActiveSettings(ctx);
     const msg = buildSettingsMessage(settings);
-    await ctx.reply(msg.text, {
+    if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
+      await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
+    }
+    const sent = await ctx.reply(msg.text, {
       parse_mode: 'HTML',
       reply_markup: msg.reply_markup,
     });
+    if (ctx.chat.id === ctx.activeGroupId) {
+      await replaceGroupPanel(ctx, sent.message_id);
+    }
+  });
+
+  bot.callbackQuery('ui:close', async (ctx) => {
+    const chatId = ctx.chat?.id;
+    const msgId = ctx.callbackQuery.message?.message_id;
+    if (chatId !== undefined && msgId !== undefined) {
+      await tryDeleteMessage(ctx.api, chatId, msgId);
+      if (chatId === ctx.activeGroupId) {
+        const settings = await ctx.repos.settings.getGroupSettings();
+        if (settings?.active_panel_message_id === msgId) {
+          await ctx.repos.settings.setActivePanelMessageId(null);
+        }
+      }
+    }
+    await ctx.answerCallbackQuery();
   });
 
   bot.callbackQuery(/^cfg:(cap|pho|cur):(.+)$/, async (ctx) => {

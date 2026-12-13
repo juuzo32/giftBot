@@ -22,6 +22,7 @@ import {
   normalizeUrl,
   parsePriceInput,
 } from '../format.ts';
+import { replaceGroupPanel, tryDeleteMessage, trySetReaction } from '../cleanup.ts';
 
 const PAGE_SIZE = 5;
 const EDIT_SESSION_TTL_SECONDS = 600;
@@ -154,9 +155,20 @@ async function handlePriorityShortcut(ctx: BotContext, priority: Priority): Prom
     return;
   }
 
+  const isGroup = chat.id === ctx.activeGroupId;
+  if (isGroup) {
+    await tryDeleteMessage(ctx.api, chat.id, msg.message_id);
+  }
+
   const botCard = await ctx.repos.gifts.findBotCardMessage(giftId, chat.id);
   if (botCard) {
     await refreshGroupCardByMessage(ctx, botCard.chat_id, botCard.message_id, updated, false);
+  }
+
+  if (isGroup) {
+    const reactionTargetId = botCard ? botCard.message_id : replied.message_id;
+    await trySetReaction(ctx.api, chat.id, reactionTargetId, '👍');
+    return;
   }
 
   await ctx.reply(`✅ Priority updated to ${formatPriority(priority)}.`, {
@@ -214,11 +226,19 @@ export function registerBrowseHandlers(bot: Bot<BotContext>): void {
       defaultCurrency,
     );
 
-    await ctx.reply(msg.text, {
+    if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
+      await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
+    }
+
+    const sent = await ctx.reply(msg.text, {
       parse_mode: 'HTML',
       reply_markup: msg.reply_markup,
       link_preview_options: { is_disabled: true },
     });
+
+    if (ctx.chat.id === ctx.activeGroupId) {
+      await replaceGroupPanel(ctx, sent.message_id);
+    }
   });
 
   // /cancel: clear active ForceReply edit session cleanly
@@ -237,6 +257,12 @@ export function registerBrowseHandlers(bot: Bot<BotContext>): void {
     }
 
     await ctx.repos.sessions.delete(key);
+    await tryDeleteMessage(ctx.api, session.chatId, session.promptMessageId);
+
+    const isGroup = chat.id === ctx.activeGroupId;
+    if (isGroup && ctx.msg !== undefined) {
+      await tryDeleteMessage(ctx.api, chat.id, ctx.msg.message_id);
+    }
 
     if (session.kind === 'gift_edit') {
       const gift = await ctx.repos.gifts.getGroupGiftById(session.giftId);
@@ -251,7 +277,9 @@ export function registerBrowseHandlers(bot: Bot<BotContext>): void {
       }
     }
 
-    await ctx.reply('Edit cancelled.');
+    if (!isGroup) {
+      await ctx.reply('Edit cancelled.');
+    }
   });
 
   // Reply-to-bot-card priority shortcuts: /p1, /p2, /p3, /p4
@@ -320,9 +348,20 @@ export function registerBrowseHandlers(bot: Bot<BotContext>): void {
       return;
     }
 
+    const isGroup = chat.id === ctx.activeGroupId;
+    if (isGroup) {
+      await tryDeleteMessage(ctx.api, chat.id, msg.message_id);
+    }
+
     const botCard = await ctx.repos.gifts.findBotCardMessage(giftId, chat.id);
     if (botCard) {
       await refreshGroupCardByMessage(ctx, botCard.chat_id, botCard.message_id, updated, false);
+    }
+
+    if (isGroup) {
+      const reactionTargetId = botCard ? botCard.message_id : replied.message_id;
+      await trySetReaction(ctx.api, chat.id, reactionTargetId, '👍');
+      return;
     }
 
     await ctx.reply(confirmation, {
@@ -663,7 +702,12 @@ export function registerBrowseHandlers(bot: Bot<BotContext>): void {
       return;
     }
 
-    await ctx.repos.sessions.delete(editSessionKey(chat.id, from.id));
+    const key = editSessionKey(chat.id, from.id);
+    const session = await ctx.repos.sessions.get<ForceReplyEditSession>(key);
+    await ctx.repos.sessions.delete(key);
+    if (session !== null) {
+      await tryDeleteMessage(ctx.api, session.chatId, session.promptMessageId);
+    }
 
     const gift = await ctx.repos.gifts.getGroupGiftById(giftId);
     if (gift && cardMsgId !== undefined) {
@@ -813,9 +857,17 @@ export function registerBrowseHandlers(bot: Bot<BotContext>): void {
 
     const updated = await ctx.repos.gifts.updateGroupGift(session.giftId, patch);
     await ctx.repos.sessions.delete(key);
+    await tryDeleteMessage(ctx.api, session.chatId, session.promptMessageId);
+
+    const isGroup = chat.id === ctx.activeGroupId;
+    if (isGroup) {
+      await tryDeleteMessage(ctx.api, chat.id, msg.message_id);
+    }
 
     if (!updated) {
-      await ctx.reply('Gift no longer exists.');
+      if (!isGroup) {
+        await ctx.reply('Gift no longer exists.');
+      }
       return;
     }
 
@@ -827,8 +879,10 @@ export function registerBrowseHandlers(bot: Bot<BotContext>): void {
       false,
     );
 
-    await ctx.reply(confirmationText, {
-      reply_parameters: { message_id: msg.message_id },
-    });
+    if (!isGroup) {
+      await ctx.reply(confirmationText, {
+        reply_parameters: { message_id: msg.message_id },
+      });
+    }
   });
 }

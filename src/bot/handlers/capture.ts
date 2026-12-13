@@ -19,6 +19,7 @@ import {
   normalizeUrl,
   parsePriceInput,
 } from '../format.ts';
+import { tryDeleteMessage, trySetReaction } from '../cleanup.ts';
 
 const PENDING_CAPTURE_TTL_SECONDS = 600;
 const GIFT_TAG_RE = /(?:^|\s)#gift(?:\b|$)/gi;
@@ -561,6 +562,11 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
       throw new Error('Missing sender or chat on capture prompt callback');
     }
 
+    const promptMsgId = ctx.callbackQuery.message?.message_id;
+    if (promptMsgId !== undefined) {
+      await ctx.repos.ephemeral.cancel(ctx.chat.id, promptMsgId);
+    }
+
     const ownerChoice = ctx.match[1];
     const srcMsgId = Number(ctx.match[2]);
     const capKey = pendingCaptureKey(ctx.chat.id, srcMsgId);
@@ -631,6 +637,11 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
   bot.callbackQuery(/^cp:x:(\d+)$/, async (ctx) => {
     if (ctx.chat === undefined) {
       throw new Error('Missing chat on capture dismiss callback');
+    }
+
+    const promptMsgId = ctx.callbackQuery.message?.message_id;
+    if (promptMsgId !== undefined) {
+      await ctx.repos.ephemeral.cancel(ctx.chat.id, promptMsgId);
     }
 
     const srcMsgId = Number(ctx.match[1]);
@@ -723,6 +734,18 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
       return;
     }
 
+    if (ctx.chat?.id === ctx.activeGroupId) {
+      const cardMsgId = ctx.callbackQuery.message?.message_id;
+      if (cardMsgId !== undefined) {
+        await tryDeleteMessage(ctx.api, ctx.activeGroupId, cardMsgId);
+      }
+      if (gift.source_message_id !== null) {
+        await trySetReaction(ctx.api, ctx.activeGroupId, gift.source_message_id, '🎉');
+      }
+      await ctx.answerCallbackQuery({ text: '✅ Saved!' });
+      return;
+    }
+
     const [settings, users] = await Promise.all([
       getActiveSettings(ctx),
       ctx.repos.settings.listUsers(),
@@ -739,6 +762,14 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
   bot.callbackQuery(/^c:u:(\d+)$/, async (ctx) => {
     const giftId = Number(ctx.match[1]);
     await ctx.repos.gifts.deleteGroupGift(giftId);
+    if (ctx.chat?.id === ctx.activeGroupId) {
+      const cardMsgId = ctx.callbackQuery.message?.message_id;
+      if (cardMsgId !== undefined) {
+        await tryDeleteMessage(ctx.api, ctx.activeGroupId, cardMsgId);
+      }
+      await ctx.answerCallbackQuery({ text: '🗑️ Gift removed.' });
+      return;
+    }
     await editMessageHtmlSafe(ctx, '🗑️ Undone.');
     await ctx.answerCallbackQuery({ text: 'Undone' });
   });
@@ -940,13 +971,18 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
       .text('💑 Shared', `cp:s:${ctx.msg.message_id}`)
       .text('✖️ Dismiss', `cp:x:${ctx.msg.message_id}`);
 
-    await ctx.reply(
+    const promptMsg = await ctx.reply(
       `Save this gift?\n<i>${escapeHtml(truncatePreview(candidate.title, 80))}</i>`,
       {
         parse_mode: 'HTML',
         reply_markup: promptKb,
         reply_parameters: { message_id: ctx.msg.message_id },
       },
+    );
+    await ctx.repos.ephemeral.schedule(
+      ctx.chat.id,
+      promptMsg.message_id,
+      PENDING_CAPTURE_TTL_SECONDS,
     );
   });
 }

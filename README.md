@@ -179,3 +179,21 @@ jobs:
           path: backups/*.sql
           retention-days: 90
 ```
+
+---
+
+## 7. Automatic Deployment (GitHub Actions)
+
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) automatically deploys the Worker on every push to `main` (and supports manual runs via `workflow_dispatch`):
+
+1. Runs `npm run typecheck` and `npm test`.
+2. Applies pending remote D1 migrations to `giftbot-db` (`npx wrangler d1 migrations apply giftbot-db --remote`).
+3. Deploys the Worker (`npx wrangler deploy`).
+
+To enable it, add these two repository secrets under GitHub **Settings -> Secrets and variables -> Actions**:
+
+- `CLOUDFLARE_API_TOKEN`: A Cloudflare Custom API Token with permissions:
+  - `Account -> Workers Scripts: Edit`
+  - `Account -> D1: Edit`
+  - `Account -> Account Settings: Read`
+- `CLOUDFLARE_ACCOUNT_ID`: Your Cloudflare Account ID (copy it from the Cloudflare Dashboard sidebar or run `npx wrangler whoami`).

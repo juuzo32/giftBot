@@ -1,8 +1,10 @@
 import { webhookCallback } from 'grammy';
+import type { Api } from 'grammy';
 import { parseConfig } from './config.ts';
 import { createRepositories } from './db/client.ts';
+import { sweepExpiredEphemeralMessages } from './bot/cleanup.ts';
 import { createBot } from './bot/createBot.ts';
-import type { AppConfig, Env } from './types.ts';
+import type { AppConfig, Env, Repositories } from './types.ts';
 
 const textEncoder = new TextEncoder();
 
@@ -75,22 +77,36 @@ export async function handleFetch(
   return new Response('Not Found', { status: 404 });
 }
 
+export async function handleScheduled(
+  controller: ScheduledController,
+  env: Env,
+  _ctx: ExecutionContext,
+  deps?: { api?: Api; repos?: Repositories },
+): Promise<number> {
+  const config = parseConfig(env);
+  const repos = deps?.repos ?? createRepositories(env.DB);
+  const api = deps?.api ?? createBot(config, repos).api;
+  const sweptEphemeral = await sweepExpiredEphemeralMessages(api, repos, 25);
+  console.log(
+    JSON.stringify({
+      event: 'scheduled_reminder_tick',
+      cron: controller.cron,
+      scheduledTime: new Date(controller.scheduledTime).toISOString(),
+      timezone: config.defaultTimezone,
+      sweptEphemeral,
+      message: 'Phase 2 reminder engine will run here.',
+    }),
+  );
+  return sweptEphemeral;
+}
+
 const worker: ExportedHandler<Env> = {
   fetch(request, env, ctx) {
     return handleFetch(request, env, ctx);
   },
 
-  async scheduled(controller, env, _ctx) {
-    const config = parseConfig(env);
-    console.log(
-      JSON.stringify({
-        event: 'scheduled_reminder_tick',
-        cron: controller.cron,
-        scheduledTime: new Date(controller.scheduledTime).toISOString(),
-        timezone: config.defaultTimezone,
-        message: 'Phase 2 reminder engine will run here.',
-      }),
-    );
+  async scheduled(controller, env, ctx) {
+    await handleScheduled(controller, env, ctx);
   },
 };
 

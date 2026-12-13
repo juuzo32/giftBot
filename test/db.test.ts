@@ -38,6 +38,7 @@ describe('SettingsRepository', () => {
       const seeded = await repos.settings.ensureGroupSettings(GROUP_ID, 'mdl');
       assert.equal(seeded.id, 1);
       assert.equal(seeded.active_group_id, GROUP_ID);
+      assert.equal(seeded.active_panel_message_id, null);
       assert.equal(seeded.default_currency, 'MDL');
       assert.equal(seeded.auto_capture_mode, 'prompt');
       assert.equal(seeded.photo_prompt, 1);
@@ -144,11 +145,14 @@ describe('SettingsRepository', () => {
       await repos.gifts.recordGiftMessage(GROUP_ID, 43, gift.id, 'bot_card');
       // Also record an unrelated DM message that must NOT be migrated
       await repos.gifts.recordGiftMessage(PARTNER_B, 99, gift.id, 'bot_card');
+      await repos.settings.setActivePanelMessageId(888);
+      assert.equal((await repos.settings.getGroupSettings())?.active_panel_message_id, 888);
 
       await repos.settings.migrateGroupId(GROUP_ID, newGroupId);
 
       const settings = await repos.settings.getGroupSettings();
       assert.equal(settings?.active_group_id, newGroupId);
+      assert.equal(settings?.active_panel_message_id, null);
 
       const reloadedGift = await repos.gifts.getGroupGiftById(gift.id);
       assert.equal(reloadedGift?.source_chat_id, newGroupId);
@@ -165,6 +169,31 @@ describe('SettingsRepository', () => {
         () => repos.settings.migrateGroupId(GROUP_ID, -100123456),
         /did not match active_group_id/,
       );
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('setActivePanelMessageId updates and clears active_panel_message_id and fails loudly if uninitialized', async () => {
+    const handle = createTestDb();
+    try {
+      const repos = createRepositories(handle.db);
+      await assert.rejects(
+        () => repos.settings.setActivePanelMessageId(123),
+        /has not been initialized/,
+      );
+
+      await repos.settings.ensureGroupSettings(GROUP_ID, 'MDL');
+      assert.equal((await repos.settings.getGroupSettings())?.active_panel_message_id, null);
+
+      await repos.settings.setActivePanelMessageId(555);
+      assert.equal((await repos.settings.getGroupSettings())?.active_panel_message_id, 555);
+
+      await repos.settings.setActivePanelMessageId(777);
+      assert.equal((await repos.settings.getGroupSettings())?.active_panel_message_id, 777);
+
+      await repos.settings.setActivePanelMessageId(null);
+      assert.equal((await repos.settings.getGroupSettings())?.active_panel_message_id, null);
     } finally {
       handle.close();
     }
@@ -712,6 +741,66 @@ describe('ClaimsRepository & Spoiler Isolation', () => {
       assert.equal(await repos.claims.getDmGiftById(PARTNER_A, secretId), null);
       const shopA = await repos.claims.listShoppableGifts(PARTNER_A);
       assert.equal(shopA.items.some((g) => g.id === secretId), false);
+    } finally {
+      handle.close();
+    }
+  });
+});
+
+describe('EphemeralRepository & 0002_ephemeral_and_panel migration', () => {
+  it('applies 0002 migration index and supports schedule, reschedule, listExpired, cancel, and remove', async () => {
+    const handle = createTestDb();
+    try {
+      const repos = createRepositories(handle.db);
+
+      const indexRow = handle.sqlite
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_ephemeral_delete_after'`,
+        )
+        .get() as { name: string } | undefined;
+      assert.equal(indexRow?.name, 'idx_ephemeral_delete_after');
+
+      // Schedule expired and future messages
+      await repos.ephemeral.schedule(GROUP_ID, 10, -30);
+      await repos.ephemeral.schedule(GROUP_ID, 11, -10);
+      await repos.ephemeral.schedule(GROUP_ID, 12, 0);
+      await repos.ephemeral.schedule(GROUP_ID, 13, 300);
+
+      // listExpired returns only expired rows ordered oldest delete_after first
+      const expiredAll = await repos.ephemeral.listExpired();
+      assert.deepEqual(
+        expiredAll.map((r) => r.message_id),
+        [10, 11, 12],
+      );
+      assert.equal(expiredAll[0].chat_id, GROUP_ID);
+
+      // Respects limit parameter
+      const expiredLimited = await repos.ephemeral.listExpired(2);
+      assert.deepEqual(
+        expiredLimited.map((r) => r.message_id),
+        [10, 11],
+      );
+
+      // Rescheduling an existing (chat_id, message_id) updates delete_after via ON CONFLICT
+      await repos.ephemeral.schedule(GROUP_ID, 10, 600);
+      const afterReschedule = await repos.ephemeral.listExpired();
+      assert.deepEqual(
+        afterReschedule.map((r) => r.message_id),
+        [11, 12],
+      );
+
+      // cancel deletes entry so it no longer appears
+      await repos.ephemeral.cancel(GROUP_ID, 11);
+      const afterCancel = await repos.ephemeral.listExpired();
+      assert.deepEqual(
+        afterCancel.map((r) => r.message_id),
+        [12],
+      );
+
+      // remove deletes entry
+      await repos.ephemeral.remove(GROUP_ID, 12);
+      const afterRemove = await repos.ephemeral.listExpired();
+      assert.deepEqual(afterRemove, []);
     } finally {
       handle.close();
     }

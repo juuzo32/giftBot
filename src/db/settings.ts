@@ -10,7 +10,7 @@ const USER_COLUMNS =
   'user_id, username, display_name, dm_chat_id, timezone, prefs_json, created_at';
 
 const GROUP_SETTINGS_COLUMNS =
-  'id, active_group_id, default_currency, auto_capture_mode, photo_prompt, partner_labels_json, updated_at';
+  'id, active_group_id, active_panel_message_id, default_currency, auto_capture_mode, photo_prompt, partner_labels_json, updated_at';
 
 function normalizeCurrency(currency: string): string {
   const normalized = currency.trim().toUpperCase();
@@ -104,6 +104,27 @@ export function createSettingsRepository(db: D1Database): SettingsRepository {
     return row;
   }
 
+  async function setActivePanelMessageId(messageId: number | null): Promise<void> {
+    if (messageId !== null) {
+      assertSafeInteger(messageId, 'messageId');
+    }
+
+    const result = await db
+      .prepare(
+        `UPDATE group_settings
+         SET active_panel_message_id = ?, updated_at = datetime('now')
+         WHERE id = 1`,
+      )
+      .bind(messageId)
+      .run();
+
+    if (result.meta.changes !== 1) {
+      throw new Error(
+        'Cannot set active_panel_message_id: singleton row (id = 1) has not been initialized',
+      );
+    }
+  }
+
   async function migrateGroupId(oldGroupId: number, newGroupId: number): Promise<void> {
     assertSafeInteger(oldGroupId, 'oldGroupId');
     assertSafeInteger(newGroupId, 'newGroupId');
@@ -112,7 +133,7 @@ export function createSettingsRepository(db: D1Database): SettingsRepository {
       db
         .prepare(
           `UPDATE group_settings
-           SET active_group_id = ?, updated_at = datetime('now')
+           SET active_group_id = ?, active_panel_message_id = NULL, updated_at = datetime('now')
            WHERE id = 1 AND active_group_id = ?`,
         )
         .bind(newGroupId, oldGroupId),
@@ -204,6 +225,7 @@ export function createSettingsRepository(db: D1Database): SettingsRepository {
     ensureGroupSettings,
     getGroupSettings,
     updateGroupSettings,
+    setActivePanelMessageId,
     migrateGroupId,
     upsertUser,
     getUserById,

@@ -23,7 +23,7 @@ import {
   encodeShopCallback,
 } from '../src/bot/format.ts';
 import { createRepositories } from '../src/db/client.ts';
-import { handleFetch } from '../src/index.ts';
+import { handleFetch, handleScheduled } from '../src/index.ts';
 import type {
   AppConfig,
   DmGiftView,
@@ -559,9 +559,11 @@ describe('Callback-prefix & 64-byte contract audit', () => {
 
       const groupCallbacks = new Set<string>([
         ...extractCallbackDataStrings(buildQuickSaveKeyboard(gift, BOT_USERNAME)),
+        ...extractCallbackDataStrings(buildGroupDetailKeyboard(gift, BOT_USERNAME, false)),
         ...extractCallbackDataStrings(buildGroupDetailKeyboard(gift, BOT_USERNAME, true)),
         ...extractCallbackDataStrings(groupList.reply_markup),
       ]);
+      assert.ok(groupCallbacks.has('ui:close'), 'Expected ui:close in group callbacks');
 
       const dmCallbacks = new Set<string>([
         ...extractCallbackDataStrings(buildDmDetailKeyboard(dmGiftUnclaimed, PARTNER_A_ID, true)),
@@ -802,12 +804,16 @@ describe('Webhook HTTP & access control', () => {
       await h.sendGroupMessage(ALICE, '/list', { chatId: GROUP_ID });
       assert.equal(h.calls.length, 0);
 
-      // Subsequent messages in the migrated supergroup succeed!
+      // Subsequent messages in the migrated supergroup succeed (deletes /list cmd + posts panel)!
       await h.sendGroupMessage(ALICE, '/list', { chatId: MIGRATED_SUPERGROUP_ID });
-      assert.equal(h.calls.length, 1);
-      assert.equal(h.calls[0].method, 'sendMessage');
-      assert.equal(h.calls[0].payload.chat_id, MIGRATED_SUPERGROUP_ID);
-      assert.match(String(h.calls[0].payload.text), /Travel mug/);
+      const migratedSend = getLastCall(h.calls, 'sendMessage');
+      assert.equal(migratedSend.payload.chat_id, MIGRATED_SUPERGROUP_ID);
+      assert.match(String(migratedSend.payload.text), /Travel mug/);
+      assert.ok(
+        h.calls.some(
+          (c) => c.method === 'deleteMessage' && c.payload.chat_id === MIGRATED_SUPERGROUP_ID,
+        ),
+      );
     } finally {
       h.close();
     }
@@ -1004,11 +1010,17 @@ describe('Capture, auto-prompting, quick-save & album coalescing', () => {
       assert.equal(sharedGift?.owner_type, 'shared');
       assert.equal(sharedGift?.owner_user_id, null);
 
-      // Quick-Save Undo deletes gift
+      // Quick-Save Undo deletes gift and deletes the Quick-Save card in group
       h.clearCalls();
       await h.tapCallback(ALICE, GROUP_ID, 'supergroup', 5000, `c:u:${giftId}`);
       assert.equal(await h.repos.gifts.getGroupGiftById(giftId), null);
-      assert.match(String(getLastCall(h.calls, 'editMessageText').payload.text), /Undone/);
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === 5000),
+      );
+      assert.match(
+        String(getLastCall(h.calls, 'answerCallbackQuery').payload.text),
+        /Gift removed/i,
+      );
 
       // Reply-to-message /add
       h.clearCalls();
@@ -1243,17 +1255,30 @@ describe('Browse, ForceReply edits, reply shortcuts & 2-step delete', () => {
       assert.equal(h.calls.length, 0);
       assert.equal((await h.repos.gifts.getGroupGiftById(gift.id))?.title, 'Desk lamp');
 
-      // Replying to promptMessageId updates title and edits card in place
+      // Replying to promptMessageId updates title, deletes prompt + user reply, edits card in place with zero confirmation reply
       h.clearCalls();
-      await h.sendGroupMessage(ALICE, 'LED Architect Lamp', {
+      const editReplyMsgId = await h.sendGroupMessage(ALICE, 'LED Architect Lamp', {
         replyToMessage: { message_id: promptMsgId, from: BOT_INFO },
       });
       assert.equal((await h.repos.gifts.getGroupGiftById(gift.id))?.title, 'LED Architect Lamp');
       const cardEdit = getLastCall(h.calls, 'editMessageText');
       assert.equal(cardEdit.payload.message_id, cardMsgId);
       assert.match(String(cardEdit.payload.text), /LED Architect Lamp/);
+      assert.equal(
+        h.calls.filter((c) => c.method === 'sendMessage').length,
+        0,
+        'Group ForceReply edit must not leave a confirmation message',
+      );
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === promptMsgId),
+      );
+      assert.ok(
+        h.calls.some(
+          (c) => c.method === 'deleteMessage' && c.payload.message_id === editReplyMsgId,
+        ),
+      );
 
-      // Start notes edit, then /cancel cleanly
+      // Start notes edit, then /cancel cleanly (deletes prompt + /cancel cmd, no extra message)
       h.clearCalls();
       await h.tapCallback(ALICE, GROUP_ID, 'supergroup', cardMsgId, `g:ef:${gift.id}:notes`);
       const noteSession = await h.repos.sessions.get<{ promptMessageId: number }>(
@@ -1262,9 +1287,19 @@ describe('Browse, ForceReply edits, reply shortcuts & 2-step delete', () => {
       assert.ok(noteSession);
 
       h.clearCalls();
-      await h.sendGroupMessage(ALICE, '/cancel');
+      const cancelMsgId = await h.sendGroupMessage(ALICE, '/cancel');
       assert.equal(await h.repos.sessions.get(`edit:${GROUP_ID}:${PARTNER_A_ID}`), null);
-      assert.match(String(getLastCall(h.calls, 'sendMessage').payload.text), /cancelled/i);
+      assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 0);
+      assert.ok(
+        h.calls.some(
+          (c) =>
+            c.method === 'deleteMessage' &&
+            c.payload.message_id === noteSession.promptMessageId,
+        ),
+      );
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === cancelMsgId),
+      );
 
       // Replying to cancelled promptMessageId does NOT overwrite notes
       h.clearCalls();
@@ -1273,19 +1308,26 @@ describe('Browse, ForceReply edits, reply shortcuts & 2-step delete', () => {
       });
       assert.equal((await h.repos.gifts.getGroupGiftById(gift.id))?.notes, null);
 
-      // Reply /p1 to bot gift card -> updates priority in place
+      // Reply /p1 to bot gift card -> deletes command, updates priority in place, reacts 👍, zero confirmation reply
       h.clearCalls();
-      await h.sendGroupMessage(ALICE, '/p1', {
+      const p1MsgId = await h.sendGroupMessage(ALICE, '/p1', {
         replyToMessage: { message_id: cardMsgId, from: BOT_INFO },
       });
       assert.equal((await h.repos.gifts.getGroupGiftById(gift.id))?.priority, 1);
       const p1Edit = getLastCall(h.calls, 'editMessageText');
       assert.equal(p1Edit.payload.message_id, cardMsgId);
       assert.match(String(p1Edit.payload.text), /P1/);
+      assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 0);
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === p1MsgId),
+      );
+      const p1Reaction = getLastCall(h.calls, 'setMessageReaction');
+      assert.equal(p1Reaction.payload.message_id, cardMsgId);
+      assert.deepEqual(p1Reaction.payload.reaction, [{ type: 'emoji', emoji: '👍' }]);
 
-      // Reply /price 750 MDL to bot gift card -> updates price in place
+      // Reply /price 750 MDL to bot gift card -> deletes command, updates price in place, reacts 👍, zero confirmation reply
       h.clearCalls();
-      await h.sendGroupMessage(ALICE, '/price 750 MDL', {
+      const priceMsgId = await h.sendGroupMessage(ALICE, '/price 750 MDL', {
         replyToMessage: { message_id: cardMsgId, from: BOT_INFO },
       });
       const afterPrice = await h.repos.gifts.getGroupGiftById(gift.id);
@@ -1294,6 +1336,13 @@ describe('Browse, ForceReply edits, reply shortcuts & 2-step delete', () => {
       const priceEdit = getLastCall(h.calls, 'editMessageText');
       assert.equal(priceEdit.payload.message_id, cardMsgId);
       assert.match(String(priceEdit.payload.text), /750 MDL/);
+      assert.equal(h.calls.filter((c) => c.method === 'sendMessage').length, 0);
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === priceMsgId),
+      );
+      const priceReaction = getLastCall(h.calls, 'setMessageReaction');
+      assert.equal(priceReaction.payload.message_id, cardMsgId);
+      assert.deepEqual(priceReaction.payload.reaction, [{ type: 'emoji', emoji: '👍' }]);
 
       // 2-step delete: step 1 asks confirmation, step 2 removes gift
       h.clearCalls();
@@ -1558,6 +1607,173 @@ describe('Static spoiler isolation audit', () => {
         false,
         `File ${fileUrl.pathname} must have 0 references to gift_claims or claims`,
       );
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. Anti-Flood Group Cleanup (Solutions 1 + 2 + 3)
+// ---------------------------------------------------------------------------
+
+describe('Anti-flood group cleanup (Solutions 1 + 2 + 3)', () => {
+  it('replaces single-window group panels on repeated /list and clears active_panel_message_id on ui:close', async () => {
+    const h = createHarness();
+    try {
+      // First /list deletes command message and records active_panel_message_id = 5000
+      const listCmd1 = await h.sendGroupMessage(ALICE, '/list');
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === listCmd1),
+      );
+      const settings1 = await h.repos.settings.getGroupSettings();
+      assert.equal(settings1?.active_panel_message_id, 5000);
+
+      // Second /list deletes command message AND deletes previous panel (5000), tracking 5001
+      h.clearCalls();
+      const listCmd2 = await h.sendGroupMessage(BOB, '/list');
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === listCmd2),
+      );
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === 5000),
+      );
+      const settings2 = await h.repos.settings.getGroupSettings();
+      assert.equal(settings2?.active_panel_message_id, 5001);
+
+      // Tapping [✖️ Close] (ui:close) deletes panel 5001 and clears active_panel_message_id
+      h.clearCalls();
+      await h.tapCallback(BOB, GROUP_ID, 'supergroup', 5001, 'ui:close');
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === 5001),
+      );
+      assert.ok(h.calls.some((c) => c.method === 'answerCallbackQuery'));
+      const settings3 = await h.repos.settings.getGroupSettings();
+      assert.equal(settings3?.active_panel_message_id, null);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('deletes Quick-Save card on Done (c:ok:) with 🎉 reaction on source_message_id, and deletes card on Undo (c:u:)', async () => {
+    const h = createHarness();
+    try {
+      const srcMsgId = await h.sendGroupMessage(ALICE, '/add Ceramic teapot 550 MDL');
+      const gift = (await h.repos.gifts.listGroupGifts()).items[0];
+      assert.equal(gift.source_message_id, srcMsgId);
+      const botCard = await h.repos.gifts.findBotCardMessage(gift.id, GROUP_ID);
+      assert.ok(botCard);
+
+      // Quick-Save Done in group deletes card, answers "✅ Saved!", and reacts 🎉 on source_message_id
+      h.clearCalls();
+      await h.tapCallback(ALICE, GROUP_ID, 'supergroup', botCard.message_id, `c:ok:${gift.id}`);
+      assert.ok(
+        h.calls.some(
+          (c) => c.method === 'deleteMessage' && c.payload.message_id === botCard.message_id,
+        ),
+      );
+      const reactionCall = getLastCall(h.calls, 'setMessageReaction');
+      assert.equal(reactionCall.payload.chat_id, GROUP_ID);
+      assert.equal(reactionCall.payload.message_id, srcMsgId);
+      assert.deepEqual(reactionCall.payload.reaction, [{ type: 'emoji', emoji: '🎉' }]);
+      assert.equal(getLastCall(h.calls, 'answerCallbackQuery').payload.text, '✅ Saved!');
+
+      // Quick-Save Undo in group deletes gift and deletes card
+      h.clearCalls();
+      await h.sendGroupMessage(BOB, '/add Temporary item 100 MDL');
+      const gift2 = (await h.repos.gifts.listGroupGifts()).items.find(
+        (g) => g.title === 'Temporary item',
+      );
+      assert.ok(gift2);
+      const botCard2 = await h.repos.gifts.findBotCardMessage(gift2.id, GROUP_ID);
+      assert.ok(botCard2);
+
+      h.clearCalls();
+      await h.tapCallback(BOB, GROUP_ID, 'supergroup', botCard2.message_id, `c:u:${gift2.id}`);
+      assert.equal(await h.repos.gifts.getGroupGiftById(gift2.id), null);
+      assert.ok(
+        h.calls.some(
+          (c) => c.method === 'deleteMessage' && c.payload.message_id === botCard2.message_id,
+        ),
+      );
+      assert.equal(getLastCall(h.calls, 'answerCallbackQuery').payload.text, '🗑️ Gift removed.');
+    } finally {
+      h.close();
+    }
+  });
+
+  it('schedules ephemeral_messages for capture prompts, cancels on cp:u/cp:x, and sweeps expired rows on group updates and scheduled() cron', async () => {
+    const h = createHarness();
+    try {
+      // Prompt 1 -> scheduled in ephemeral_messages, then cancelled on cp:u
+      const urlMsg1 = await h.sendGroupMessage(ALICE, 'Check https://shop.example/item-1');
+      const count1 = h.handle.sqlite
+        .prepare('SELECT COUNT(*) as c FROM ephemeral_messages WHERE chat_id = ? AND message_id = ?')
+        .get(GROUP_ID, 5000) as { c: number };
+      assert.equal(count1.c, 1);
+
+      h.clearCalls();
+      await h.tapCallback(ALICE, GROUP_ID, 'supergroup', 5000, `cp:u:${urlMsg1}`);
+      const count1After = h.handle.sqlite
+        .prepare('SELECT COUNT(*) as c FROM ephemeral_messages WHERE chat_id = ? AND message_id = ?')
+        .get(GROUP_ID, 5000) as { c: number };
+      assert.equal(count1After.c, 0);
+
+      // Prompt 2 -> scheduled, then cancelled on cp:x
+      h.clearCalls();
+      const urlMsg2 = await h.sendGroupMessage(BOB, 'Check https://shop.example/item-2');
+      const count2 = h.handle.sqlite
+        .prepare('SELECT COUNT(*) as c FROM ephemeral_messages WHERE chat_id = ? AND message_id = ?')
+        .get(GROUP_ID, 5001) as { c: number };
+      assert.equal(count2.c, 1);
+
+      h.clearCalls();
+      await h.tapCallback(BOB, GROUP_ID, 'supergroup', 5001, `cp:x:${urlMsg2}`);
+      const count2After = h.handle.sqlite
+        .prepare('SELECT COUNT(*) as c FROM ephemeral_messages WHERE chat_id = ? AND message_id = ?')
+        .get(GROUP_ID, 5001) as { c: number };
+      assert.equal(count2After.c, 0);
+
+      // Prompt 3 -> ignored and expired -> swept lazily on next group update
+      h.clearCalls();
+      await h.sendGroupMessage(ALICE, 'Check https://shop.example/item-3');
+      h.handle.sqlite
+        .prepare("UPDATE ephemeral_messages SET delete_after = datetime('now', '-5 minutes') WHERE message_id = ?")
+        .run(5002);
+
+      h.clearCalls();
+      await h.sendGroupMessage(BOB, 'Just chatting in group');
+      assert.ok(
+        h.calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === 5002),
+        'Expired prompt must be deleted lazily on next group update',
+      );
+      assert.equal((await h.repos.ephemeral.listExpired()).length, 0);
+
+      // Prompt 4 -> ignored and expired -> swept by scheduled() cron handler
+      await h.repos.ephemeral.schedule(GROUP_ID, 5099, -60);
+      h.clearCalls();
+      const sweptCount = await handleScheduled(
+        {
+          cron: '0 * * * *',
+          scheduledTime: Date.now(),
+          noRetry: () => {},
+        } as ScheduledController,
+        makeEnv(h.handle.db),
+        {} as ExecutionContext,
+        { api: h.bot.api, repos: h.repos },
+      );
+
+      assert.equal(sweptCount, 1);
+      assert.ok(
+        h.calls.some(
+          (c) =>
+            c.method === 'deleteMessage' &&
+            c.payload.chat_id === GROUP_ID &&
+            c.payload.message_id === 5099,
+        ),
+        'scheduled() cron must delete expired ephemeral messages',
+      );
+      assert.equal((await h.repos.ephemeral.listExpired()).length, 0);
+    } finally {
+      h.close();
     }
   });
 });

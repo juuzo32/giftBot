@@ -66,6 +66,7 @@ export interface UserRow {
 export interface GroupSettingsRow {
   id: 1;
   active_group_id: number;
+  active_panel_message_id: number | null;
   default_currency: string;
   auto_capture_mode: AutoCaptureMode;
   photo_prompt: 0 | 1;
@@ -129,6 +130,12 @@ export interface BotSessionRow {
   session_key: string;
   state_json: string;
   expires_at: string;
+}
+
+export interface EphemeralMessageRow {
+  chat_id: number;
+  message_id: number;
+  delete_after: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -289,11 +296,19 @@ export interface SettingsRepository {
   ensureGroupSettings(seedGroupId: number, defaultCurrency: string): Promise<GroupSettingsRow>;
   getGroupSettings(): Promise<GroupSettingsRow | null>;
   updateGroupSettings(patch: UpdateGroupSettingsInput): Promise<GroupSettingsRow>;
+  setActivePanelMessageId(messageId: number | null): Promise<void>;
   migrateGroupId(oldGroupId: number, newGroupId: number): Promise<void>;
   upsertUser(input: UpsertUserInput): Promise<UserRow>;
   getUserById(userId: number): Promise<UserRow | null>;
   listUsers(): Promise<UserRow[]>;
   getPartner(userId: number): Promise<UserRow | null>;
+}
+
+export interface EphemeralRepository {
+  schedule(chatId: number, messageId: number, ttlSeconds: number): Promise<void>;
+  cancel(chatId: number, messageId: number): Promise<void>;
+  listExpired(limit?: number): Promise<EphemeralMessageRow[]>;
+  remove(chatId: number, messageId: number): Promise<void>;
 }
 
 export interface SessionsRepository {
@@ -361,6 +376,7 @@ export interface Repositories {
   sessions: SessionsRepository;
   gifts: GiftsRepository;
   claims: ClaimsRepository;
+  ephemeral: EphemeralRepository;
 }
 
 // ---------------------------------------------------------------------------

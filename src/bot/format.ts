@@ -468,6 +468,8 @@ export function buildGroupDetailKeyboard(
 
   if (editing) {
     kb.row().text('✖️ Cancel Edit', `g:ec:${gift.id}`);
+  } else {
+    kb.text('✖️ Close', 'ui:close');
   }
   return kb;
 }
@@ -721,8 +723,10 @@ export function buildGroupListMessage(
     kb.text('Next ▶️', encodeListCallback({ ...filter, page: result.page + 1 }));
   }
 
-  // Row 5: Deep link to Secret Shop in DM
-  kb.row().url('🔒 Shop in DM', `https://t.me/${botUsername}?start=shop`);
+  // Row 5: Deep link to Secret Shop in DM & Close
+  kb.row()
+    .url('🔒 Shop in DM', `https://t.me/${botUsername}?start=shop`)
+    .text('✖️ Close', 'ui:close');
 
   return { text: lines.join('\n'), reply_markup: kb };
 }

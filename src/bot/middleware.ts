@@ -1,5 +1,6 @@
 import type { MiddlewareFn } from 'grammy';
 import type { AppConfig, BotContext, Repositories } from '../types.ts';
+import { sweepExpiredEphemeralMessages } from './cleanup.ts';
 
 /**
  * Injects application configuration, D1 repositories, and the currently active
@@ -91,6 +92,11 @@ export function createAccessControlMiddleware(): MiddlewareFn<BotContext> {
       dmChatId: chat.type === 'private' ? chat.id : undefined,
       timezone: ctx.appConfig.defaultTimezone,
     });
+
+    // 5. Lazily sweep expired ephemeral messages on active group traffic
+    if (chat.id === ctx.activeGroupId) {
+      await sweepExpiredEphemeralMessages(ctx.api, ctx.repos, 10);
+    }
 
     await next();
   };

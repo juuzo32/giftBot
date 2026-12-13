@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 
-const MIGRATION_PATH = new URL('../../migrations/0001_initial.sql', import.meta.url);
+const MIGRATIONS_DIR = new URL('../../migrations/', import.meta.url);
 
 function toSqlInputValue(value: unknown, index: number): SQLInputValue {
   if (value === undefined) {
@@ -191,14 +191,22 @@ export interface TestDbHandle {
 
 /**
  * Creates an in-memory Node 24 `node:sqlite` database wrapped in a Cloudflare
- * D1-compatible adapter with `PRAGMA foreign_keys = ON` and
- * `migrations/0001_initial.sql` applied.
+ * D1-compatible adapter with `PRAGMA foreign_keys = ON` and all
+ * `migrations/*.sql` files applied in sorted filename order.
  */
 export function createTestDb(): TestDbHandle {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
-  const migrationSql = readFileSync(MIGRATION_PATH, 'utf8');
-  sqlite.exec(migrationSql);
+  const migrationFiles = readdirSync(MIGRATIONS_DIR)
+    .filter((name) => name.endsWith('.sql'))
+    .sort();
+  if (migrationFiles.length === 0) {
+    throw new Error(`No .sql migration files found in ${MIGRATIONS_DIR.href}`);
+  }
+  for (const filename of migrationFiles) {
+    const migrationSql = readFileSync(new URL(filename, MIGRATIONS_DIR), 'utf8');
+    sqlite.exec(migrationSql);
+  }
 
   const db = new MockD1Database(sqlite) as unknown as D1Database;
   return {
