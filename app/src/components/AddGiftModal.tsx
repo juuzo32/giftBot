@@ -1,0 +1,294 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { createGift } from '../api.ts';
+import { hapticNotification, hapticSelection } from '../telegram.ts';
+import type { GiftItem, Priority, UserInfo } from '../types.ts';
+import { getPartnerLabel, getPriorityMeta } from '../utils/format.ts';
+import { attachFormValidation } from '../utils/formValidation.ts';
+import { ModalDialog } from './ModalDialog.tsx';
+
+export interface AddGiftModalProps {
+  open: boolean;
+  onClose: () => void;
+  defaultCurrency: string;
+  partner: UserInfo | null;
+  partnerLabels: Record<string, string>;
+  onCreated: (gift: GiftItem) => void;
+}
+
+const CURRENCIES = ['MDL', 'EUR', 'USD', 'RON'] as const;
+const PRIORITIES: readonly Priority[] = [1, 2, 3, 4];
+
+export function AddGiftModal({
+  open,
+  onClose,
+  defaultCurrency,
+  partner,
+  partnerLabels,
+  onCreated,
+}: AddGiftModalProps) {
+  const formRef = useRef<HTMLFormElement>(null);
+  const [title, setTitle] = useState('');
+  const [owner, setOwner] = useState<'mine' | 'partner' | 'shared'>('mine');
+  const [priority, setPriority] = useState<Priority>(3);
+  const [price, setPrice] = useState('');
+  const [currency, setCurrency] = useState(defaultCurrency);
+  const [url, setUrl] = useState('');
+  const [notes, setNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setTitle('');
+      setOwner('mine');
+      setPriority(3);
+      setPrice('');
+      setCurrency(defaultCurrency);
+      setUrl('');
+      setNotes('');
+      setSubmitError(null);
+    }
+  }, [open, defaultCurrency]);
+
+  useEffect(() => {
+    if (!open || formRef.current === null) {
+      return;
+    }
+    return attachFormValidation(formRef.current);
+  }, [open]);
+
+  const partnerName = partner
+    ? getPartnerLabel(partner, partnerLabels)
+    : 'Partner (not joined yet)';
+
+  const handleSubmit = async (e: Event) => {
+    e.preventDefault();
+    const form = formRef.current;
+    if (form !== null && !form.checkValidity()) {
+      const firstInvalid = form.querySelector(':invalid');
+      if (firstInvalid instanceof HTMLElement) {
+        firstInvalid.focus();
+      }
+      return;
+    }
+
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const created = await createGift({
+        title: title.trim(),
+        owner,
+        priority,
+        price: price.trim().length > 0 ? price.trim() : null,
+        currency: price.trim().length > 0 ? currency : null,
+        url: url.trim().length > 0 ? url.trim() : null,
+        notes: notes.trim().length > 0 ? notes.trim() : null,
+      });
+      hapticNotification('success');
+      onCreated(created);
+      onClose();
+    } catch (err) {
+      hapticNotification('error');
+      setSubmitError(err instanceof Error ? err.message : 'Failed to save gift');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalDialog open={open} onClose={onClose} title="Add Gift" variant="modal">
+      <form ref={formRef} className="stack-form" onSubmit={handleSubmit} noValidate>
+        {submitError !== null && (
+          <div className="banner banner--error" role="alert">
+            {submitError}
+          </div>
+        )}
+
+        <div className="field">
+          <label htmlFor="add-title">Title *</label>
+          <span id="add-title-hint" className="hint">
+            What is the gift? (up to 200 characters)
+          </span>
+          <input
+            id="add-title"
+            name="title"
+            type="text"
+            required
+            maxLength={200}
+            aria-describedby="add-title-hint"
+            data-error="add-title-error"
+            placeholder="e.g. Ceramic pour-over kettle"
+            value={title}
+            onInput={(e) => setTitle(e.currentTarget.value)}
+          />
+          <div id="add-title-error" className="error-msg">
+            <span role="img" aria-label="Error">
+              ❌
+            </span>{' '}
+            Enter a gift title (1–200 characters).
+          </div>
+        </div>
+
+        <div className="field">
+          <span className="field__label">For who?</span>
+          <div className="segmented-tabs">
+            <button
+              type="button"
+              className={`segmented-tab${owner === 'mine' ? ' is-active' : ''}`}
+              onClick={() => {
+                hapticSelection();
+                setOwner('mine');
+              }}
+            >
+              👤 Mine
+            </button>
+            <button
+              type="button"
+              disabled={partner === null}
+              className={`segmented-tab${owner === 'partner' ? ' is-active' : ''}`}
+              onClick={() => {
+                hapticSelection();
+                setOwner('partner');
+              }}
+            >
+              {partnerName}
+            </button>
+            <button
+              type="button"
+              className={`segmented-tab${owner === 'shared' ? ' is-active' : ''}`}
+              onClick={() => {
+                hapticSelection();
+                setOwner('shared');
+              }}
+            >
+              💑 Shared
+            </button>
+          </div>
+        </div>
+
+        <div className="field">
+          <span className="field__label">Priority</span>
+          <div className="priority-grid">
+            {PRIORITIES.map((p) => {
+              const meta = getPriorityMeta(p);
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  className={`chip${priority === p ? ' is-active' : ''}`}
+                  aria-pressed={priority === p}
+                  onClick={() => {
+                    hapticSelection();
+                    setPriority(p);
+                  }}
+                >
+                  {meta.emoji} {meta.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="field-row">
+          <div className="field field--grow">
+            <label htmlFor="add-price">Price</label>
+            <span id="add-price-hint" className="hint">
+              Optional amount (e.g. 450 or 49.99)
+            </span>
+            <input
+              id="add-price"
+              name="price"
+              type="number"
+              min="0"
+              step="0.01"
+              inputMode="decimal"
+              aria-describedby="add-price-hint"
+              data-error="add-price-error"
+              placeholder="0"
+              value={price}
+              onInput={(e) => setPrice(e.currentTarget.value)}
+            />
+            <div id="add-price-error" className="error-msg">
+              <span role="img" aria-label="Error">
+                ❌
+              </span>{' '}
+              Enter a non-negative price (e.g. 450 or 49.99).
+            </div>
+          </div>
+
+          <div className="field field--currency">
+            <label htmlFor="add-currency">Currency</label>
+            <span className="hint" aria-hidden="true">
+              ISO
+            </span>
+            <select
+              id="add-currency"
+              value={currency}
+              onChange={(e) => setCurrency(e.currentTarget.value)}
+            >
+              {CURRENCIES.map((cur) => (
+                <option key={cur} value={cur}>
+                  {cur}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="add-url">Link</label>
+          <span id="add-url-hint" className="hint">
+            Must start with https:// or http://
+          </span>
+          <input
+            id="add-url"
+            name="url"
+            type="url"
+            aria-describedby="add-url-hint"
+            data-error="add-url-error"
+            placeholder="https://example.com/product"
+            value={url}
+            onInput={(e) => setUrl(e.currentTarget.value)}
+          />
+          <div id="add-url-error" className="error-msg">
+            <span role="img" aria-label="Error">
+              ❌
+            </span>{' '}
+            Enter a valid URL starting with https:// or http://.
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="add-notes">Notes</label>
+          <span id="add-notes-hint" className="hint">
+            Color, size, store, or details
+          </span>
+          <textarea
+            id="add-notes"
+            name="notes"
+            rows={3}
+            maxLength={2000}
+            aria-describedby="add-notes-hint"
+            placeholder="Optional notes..."
+            value={notes}
+            onInput={(e) => setNotes(e.currentTarget.value)}
+          />
+        </div>
+
+        <div className="form-actions">
+          <button
+            type="button"
+            className="btn btn--secondary"
+            onClick={onClose}
+            disabled={submitting}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="btn btn--primary" disabled={submitting}>
+            {submitting ? 'Saving...' : 'Save Gift'}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
+  );
+}

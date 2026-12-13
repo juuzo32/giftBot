@@ -5,19 +5,25 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
+    "dev:app": "vite",
+    "build:app": "vite build",
+    "deploy": "npm run build:app && wrangler deploy",
+    "typecheck": "tsc --noEmit && npm run typecheck:app",
+    "typecheck:app": "tsc -p app/tsconfig.json --noEmit",
     "test": "node --test test/*.test.ts",
     "db:migrate:local": "wrangler d1 migrations apply giftbot-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply giftbot-db --remote",
     "webhook:setup": "node scripts/set-webhook.mjs"
   },
   "dependencies": {
-    "grammy": "^1.35.0"
+    "grammy": "^1.35.0",
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250214.0",
+    "@preact/preset-vite": "^2.10.6",
     "typescript": "^5.8.2",
+    "vite": "^8.4.2",
     "wrangler": "^4.0.0"
   }
 }

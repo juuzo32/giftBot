@@ -1,20 +1,13 @@
 # Couple's Telegram Gift-List Bot
 
-A private, 2-user Telegram gift-list bot built with **TypeScript + grammY** and hosted on **Cloudflare Workers + Cloudflare D1** ($0/month Free Tier, no credit card required). Currently live with **Phase 1**, transitioning next to a **Mini-App-First** architecture (**Preact + Vite** hosted on Cloudflare Workers Static Assets).
+A private, 2-user Telegram gift-list bot and Mini App built with **TypeScript + grammY + Preact + Vite** and hosted on **Cloudflare Workers + Static Assets + Cloudflare D1** ($0/month Free Tier, no credit card required).
 
-## Key Features (Phase 1 — Live)
+## Key Features (Step 1: Core Mini App — Live)
 
-- **Shared Group Wishlist**: Auto-prompts to save links, photos/albums, forwarded items, and `#gift` messages in your couple's private group, or add items directly with `/add`.
-- **Zero-Clutter Group Cleanup**: Single-window panels with `[✖️ Close]`, automatic deletion of user commands and `ForceReply` edit prompts/replies, `🎉`/`👍` emoji reactions, and auto-sweeping of expired capture prompts.
-- **Priority & Price Sorting**: Sort by priority (`P1`–`P4`), newest, or price, and filter by partner or shared couple gifts via inline buttons (`/list`).
-- **Spoiler-Free Secret Claiming (DM-Only)**: Claim gifts, mark them purchased, add private buyer notes, or mark them given in private DM (`/shop`, `/claimed`). Claims are never shown in group views, and a partner can never view or claim items on their own wishlist.
-- **Fail-Closed Security**: Constant-time `X-Telegram-Bot-Api-Secret-Token` webhook verification, strict 2-user + 1-group allowlist, automatic leaving of unauthorized groups, and group-chat spoiler guardrails for `/shop`, `/claimed`, and `/secret`.
-
-## Planned Direction: Mini-App-First (Next)
-
-- **Chat = Capture Inbox + `/app` Launcher**: Send a gift name, URL, photo/album, forward, or `/add` in chat (the bot saves it, deletes its prompt, and reacts `🎉`). `/list`, `/shop`, and `/claimed` are removed in favor of a single `/app` button in the group (plus `/start` for onboarding) and the persistent DM Menu Button.
-- **Mini App (Preact + Vite on Workers Static Assets) = All Main Features**: Visual 2-column gallery with Telegram photo thumbnails, priority/budget/tag/search/sort filters, an in-app `+ Add Gift` modal, detail bottom sheet with 1-tap priority/edit/delete, server-enforced DM Secret Shop & Claimed tracker, Secret Surprise Ideas, Key Dates & reminders, Partner Prefs/Sizing, Gifted History, Random Picker, and Settings.
-- **Security & Cost**: Same $0/month Worker + D1, cryptographic HMAC-SHA256 `initData` authentication, server-side `chat_type` spoiler isolation, and signed `/api/media/:id` photo proxy (zero R2/blob storage).
+- **Mini-App-First Experience**: Visual 2-column Gift Gallery with Telegram photo thumbnails, owner tabs (`All` / `Mine` / `Partner` / `Shared`), priority & budget filters, live search, sorting, in-app `+ Add Gift` modal, detail bottom sheet with multi-photo carousel, 1-tap priority, inline editing, delete confirmation, and a Settings drawer.
+- **Zero-Clutter Chat Capture Inbox**: Drop a link, photo/album, forward, `#gift` message, or `/add` in your couple group. The bot prompts `Save to [👤 My List] [💑 Shared] [✖️ Dismiss]`, saves the gift, deletes its prompt immediately, and reacts `🎉` on your original message. `/app` and `/start` launch the Mini App cleanly.
+- **Spoiler-Free Secret Shop (DM-Only)**: Open via the persistent `🎁 Gift App` Menu Button in Private DM (or via `Open in Private DM to Claim` from a group gift) to claim, mark purchased, store private buyer notes, track planned/spent totals in **My Claims**, or mark gifts as given without leaking `secret_note`.
+- **Fail-Closed Security**: Constant-time `X-Telegram-Bot-Api-Secret-Token` webhook verification, HMAC-SHA256 `initData` Mini App authentication, server-enforced `chat_type` spoiler isolation, signed `/api/media/:id` Telegram photo proxy (zero R2/blob cost), strict 2-user + 1-group allowlist, and automatic leaving of unauthorized groups.
 
 ## Prerequisites
 
@@ -29,9 +22,11 @@ A private, 2-user Telegram gift-list bot built with **TypeScript + grammY** and 
 1. Open [@BotFather](https://t.me/BotFather) and run `/newbot`. Copy the `TELEGRAM_BOT_TOKEN`.
 2. **Disable Group Privacy Mode** (required for auto-prompting links/photos/`#gift` in your group):
    - In `@BotFather`, run `/setprivacy` → select your bot → choose **Disable**.
-3. Add the bot to your couple's private Telegram group.
-4. *(Recommended)* Make the bot a **Group Admin** with **Delete Messages** (`can_delete_messages`) permission so if either partner accidentally types `/shop`, `/claimed`, or `/secret` in the group, the bot immediately deletes the command message to prevent spoilers.
-5. Note your **Group Chat ID** (`ALLOWED_GROUP_ID`, negative integer like `-1001234567890`) and both **User IDs** (`ALLOWED_USER_IDS`, two comma-separated positive integers like `111111111,222222222`).
+3. **Register the Direct Link Mini App** (for launching from `/app` in group chat):
+   - In `@BotFather`, run `/newapp` → select your bot → set title (`Gift Gallery`), short name (`app`, matching `MINI_APP_SHORT_NAME` in [`wrangler.jsonc`](wrangler.jsonc)), and Web App URL (`https://giftbot.<your-subdomain>.workers.dev/app`).
+4. Add the bot to your couple's private Telegram group.
+5. *(Recommended)* Make the bot a **Group Admin** with **Delete Messages** (`can_delete_messages`) permission so `/app`, `/start`, and prompt cleanups work automatically.
+6. Note your **Group Chat ID** (`ALLOWED_GROUP_ID`, negative integer like `-1001234567890`) and both **User IDs** (`ALLOWED_USER_IDS`, two comma-separated positive integers like `111111111,222222222`).
    - Before registering a webhook, you can send a message in the group and inspect `https://api.telegram.org/bot<TOKEN>/getUpdates` to read `message.chat.id` and each partner's `message.from.id`.
 
 ---
@@ -64,7 +59,7 @@ Copy the returned `database_id` and replace `REPLACE_WITH_D1_DATABASE_ID` in [`w
 ]
 ```
 
-*(Optional)* Adjust `DEFAULT_CURRENCY` (default `MDL`) and `DEFAULT_TIMEZONE` (default `Europe/Chisinau`) under `vars` in [`wrangler.jsonc`](wrangler.jsonc).
+*(Optional)* Adjust `DEFAULT_CURRENCY`, `DEFAULT_TIMEZONE`, `MINI_APP_URL`, and `MINI_APP_SHORT_NAME` under `vars` in [`wrangler.jsonc`](wrangler.jsonc).
 
 ---
 
@@ -87,13 +82,13 @@ Generate a random 32+ character webhook secret containing only `A-Z`, `a-z`, `0-
 node -e "console.log(crypto.randomBytes(32).toString('base64url'))"
 ```
 
-Deploy the Worker once to obtain your `workers.dev` URL (`https://giftbot.<your-subdomain>.workers.dev`):
+Build the Mini App and deploy the Worker once to obtain your `workers.dev` URL (`https://giftbot.<your-subdomain>.workers.dev`):
 
 ```bash
 npm run deploy
 ```
 
-Register the Telegram webhook, command menus, and print your compact `BOT_INFO_JSON`:
+Register the Telegram webhook, command menus (`/app`, `/add`, `/start`), persistent DM Menu Button (`🎁 Gift App`), and print your compact `BOT_INFO_JSON`:
 
 **PowerShell:**
 ```powershell
@@ -193,9 +188,10 @@ jobs:
 
 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) automatically deploys the Worker on every push to `main` (and supports manual runs via `workflow_dispatch`):
 
-1. Runs `npm run typecheck` and `npm test`.
-2. Applies pending remote D1 migrations to `giftbot-db` (`npx wrangler d1 migrations apply giftbot-db --remote`).
-3. Deploys the Worker (`npx wrangler deploy`).
+1. Runs `npm run typecheck` (Worker + Mini App) and `npm test`.
+2. Builds the Preact Mini App (`npm run build:app`).
+3. Applies pending remote D1 migrations to `giftbot-db` (`npx wrangler d1 migrations apply giftbot-db --remote`).
+4. Deploys the Worker + Static Assets (`npx wrangler deploy`).
 
 To enable it, add these two repository secrets under GitHub **Settings -> Secrets and variables -> Actions**:
 

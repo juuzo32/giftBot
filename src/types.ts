@@ -7,6 +7,7 @@ import type { BotFullInfo } from 'grammy/types';
 
 export interface Env {
   DB: D1Database;
+  ASSETS?: Fetcher;
   TELEGRAM_BOT_TOKEN: string;
   WEBHOOK_SECRET_TOKEN: string;
   ALLOWED_GROUP_ID: string;
@@ -14,6 +15,8 @@ export interface Env {
   BOT_INFO_JSON: string;
   DEFAULT_CURRENCY?: string;
   DEFAULT_TIMEZONE?: string;
+  MINI_APP_URL?: string;
+  MINI_APP_SHORT_NAME?: string;
 }
 
 export interface AppConfig {
@@ -24,6 +27,8 @@ export interface AppConfig {
   botInfo: BotFullInfo;
   defaultCurrency: string;
   defaultTimezone: string;
+  miniAppUrl: string;
+  miniAppShortName: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +335,7 @@ export interface GiftsRepository {
   updateGroupGift(giftId: number, patch: UpdateGroupGiftInput): Promise<GiftWithMedia | null>;
   deleteGroupGift(giftId: number): Promise<boolean>;
   attachMedia(giftId: number, media: ReadonlyArray<NewGiftMediaInput>): Promise<GiftMediaRow[]>;
+  getMediaById(mediaId: number): Promise<GiftMediaRow | null>;
   recordGiftMessage(
     chatId: number,
     messageId: number,
@@ -395,12 +401,8 @@ export type HandlerRegistrar = (bot: Bot<BotContext>) => void;
 
 export type registerOnboardingHandlers = HandlerRegistrar;
 export type registerCaptureHandlers = HandlerRegistrar;
-export type registerBrowseHandlers = HandlerRegistrar;
-export type registerSecretHandlers = HandlerRegistrar;
 
 export interface BotHandlerRegistrars {
   registerOnboardingHandlers: registerOnboardingHandlers;
   registerCaptureHandlers: registerCaptureHandlers;
-  registerBrowseHandlers: registerBrowseHandlers;
-  registerSecretHandlers: registerSecretHandlers;
 }

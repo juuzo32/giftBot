@@ -1,32 +1,20 @@
 import { webhookCallback } from 'grammy';
 import type { Api } from 'grammy';
+import { constantTimeEqual } from './api/auth.ts';
+import { handleApiRequest, type ApiDeps } from './api/router.ts';
 import { parseConfig } from './config.ts';
 import { createRepositories } from './db/client.ts';
 import { sweepExpiredEphemeralMessages } from './bot/cleanup.ts';
 import { createBot } from './bot/createBot.ts';
 import type { AppConfig, Env, Repositories } from './types.ts';
 
-const textEncoder = new TextEncoder();
-
-/**
- * Constant-time string comparison using UTF-8 byte XOR accumulation.
- * Never short-circuits on character or length differences.
- */
-export function constantTimeEqual(a: string, b: string): boolean {
-  const bytesA = textEncoder.encode(a);
-  const bytesB = textEncoder.encode(b);
-  const maxLen = Math.max(bytesA.length, bytesB.length);
-  let diff = bytesA.length ^ bytesB.length;
-  for (let i = 0; i < maxLen; i += 1) {
-    diff |= (bytesA[i] ?? 0) ^ (bytesB[i] ?? 0);
-  }
-  return diff === 0;
-}
+export { constantTimeEqual };
 
 export async function handleFetch(
   request: Request,
   env: Env,
   _ctx: ExecutionContext,
+  deps?: ApiDeps,
 ): Promise<Response> {
   const url = new URL(request.url);
 
@@ -35,6 +23,36 @@ export async function handleFetch(
       status: 200,
       headers: { 'content-type': 'application/json; charset=utf-8' },
     });
+  }
+
+  if (url.pathname.startsWith('/api/')) {
+    let config: AppConfig;
+    try {
+      config = parseConfig(env);
+    } catch (err) {
+      console.error('[giftbot] Invalid Worker configuration on /api/*:', err);
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Server configuration error' }),
+        {
+          status: 500,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        },
+      );
+    }
+
+    if (!env.DB) {
+      console.error('[giftbot] Missing required D1 binding: DB');
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Database binding missing' }),
+        {
+          status: 500,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        },
+      );
+    }
+
+    const repos = createRepositories(env.DB);
+    return await handleApiRequest(request, env, config, repos, deps);
   }
 
   if (request.method === 'POST' && url.pathname === '/webhook') {
@@ -72,6 +90,10 @@ export async function handleFetch(
     const bot = createBot(config, repos);
     const handleWebhook = webhookCallback(bot, 'cloudflare-mod');
     return await handleWebhook(request);
+  }
+
+  if ((request.method === 'GET' || request.method === 'HEAD') && env.ASSETS) {
+    return await env.ASSETS.fetch(request);
   }
 
   return new Response('Not Found', { status: 404 });

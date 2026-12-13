@@ -3,25 +3,21 @@ import type { Bot } from 'grammy';
 import type { Message } from 'grammy/types';
 import type {
   BotContext,
-  ForceReplyEditSession,
+  GiftWithMedia,
   GroupSettingsRow,
   NewGiftMediaInput,
   PendingCaptureSession,
-  Priority,
 } from '../../types.ts';
 import {
-  buildGroupDetailKeyboard,
-  buildQuickSaveKeyboard,
   escapeHtml,
   extractFirstUrl,
-  formatGiftCardHtml,
-  formatPriority,
   normalizeUrl,
   parsePriceInput,
 } from '../format.ts';
 import { tryDeleteMessage, trySetReaction } from '../cleanup.ts';
 
 const PENDING_CAPTURE_TTL_SECONDS = 600;
+const EPHEMERAL_CONFIRM_TTL_SECONDS = 30;
 const GIFT_TAG_RE = /(?:^|\s)#gift(?:\b|$)/gi;
 const MAX_TITLE_LENGTH = 200;
 
@@ -53,24 +49,12 @@ function isMessageNotModifiedError(err: unknown): boolean {
   );
 }
 
-function requireBotUsername(ctx: BotContext): string {
-  const username = ctx.appConfig.botInfo.username;
-  if (typeof username !== 'string' || username.trim().length === 0) {
-    throw new Error('Missing botInfo.username in application configuration');
-  }
-  return username;
-}
-
 function pendingCaptureKey(chatId: number, sourceMessageId: number): string {
   return `cap:${chatId}:${sourceMessageId}`;
 }
 
 function pendingMediaGroupKey(chatId: number, mediaGroupId: string): string {
   return `capmg:${chatId}:${mediaGroupId}`;
-}
-
-function editSessionKey(chatId: number, userId: number): string {
-  return `edit:${chatId}:${userId}`;
 }
 
 async function getActiveSettings(ctx: BotContext): Promise<GroupSettingsRow> {
@@ -184,7 +168,6 @@ function stripTrailingPrice(
   }
 
   // Case 2: Trailing price with explicit currency symbol or 3-letter currency / lei
-  // Examples: "AirPods Pro 450 MDL", "Ceramic mug $25", "Lego 49.99 EUR", "Candle 250 lei"
   const explicitCurrencyTrailing =
     /^(.*?)(?:\s*[-|~–—]\s*|\s+)((?:[$€£]\s*\d[\d .,]*(?:\d)?)|(?:\d[\d .,]*(?:\d)?\s*(?:[$€£]|[A-Za-z]{3})))$/.exec(
       trimmed,
@@ -253,7 +236,6 @@ function parseGiftCandidate(
   let currency: string | null = null;
 
   if (lines.length > 0) {
-    // Check last line for trailing price first, then first line if multiline
     const lastIdx = lines.length - 1;
     const fromLast = stripTrailingPrice(lines[lastIdx], defaultCurrency);
     if (fromLast.priceMinor !== null) {
@@ -337,6 +319,45 @@ function truncatePreview(text: string, maxLen: number): string {
   return `${collapsed.slice(0, maxLen - 1)}…`;
 }
 
+async function confirmSavedGiftInChat(
+  ctx: BotContext,
+  gift: GiftWithMedia,
+  reactionTargetMessageId: number,
+): Promise<void> {
+  if (ctx.chat === undefined) {
+    return;
+  }
+
+  if (ctx.chat.type === 'private') {
+    const itemUrl = new URL(ctx.appConfig.miniAppUrl);
+    itemUrl.searchParams.set('gift', String(gift.id));
+    await ctx.reply(`✅ Saved: <b>${escapeHtml(gift.title)}</b>`, {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().webApp('🎁 Open Gift Gallery', itemUrl.toString()),
+      reply_parameters: { message_id: reactionTargetMessageId },
+    });
+    return;
+  }
+
+  const reacted = await trySetReaction(
+    ctx.api,
+    ctx.chat.id,
+    reactionTargetMessageId,
+    '🎉',
+  );
+  if (!reacted) {
+    const sent = await ctx.reply(`✅ Saved: <b>${escapeHtml(gift.title)}</b>`, {
+      parse_mode: 'HTML',
+      reply_parameters: { message_id: reactionTargetMessageId },
+    });
+    await ctx.repos.ephemeral.schedule(
+      ctx.chat.id,
+      sent.message_id,
+      EPHEMERAL_CONFIRM_TTL_SECONDS,
+    );
+  }
+}
+
 async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
   if (ctx.from === undefined || ctx.chat === undefined || ctx.msg === undefined) {
     throw new Error('Missing required message context on /add');
@@ -369,7 +390,8 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
     return;
   }
 
-  const { gift } = await ctx.repos.gifts.createGroupGift({
+  const sourceMessageId = replyMsg?.message_id ?? ctx.msg.message_id;
+  const { gift, created } = await ctx.repos.gifts.createGroupGift({
     ownerType: 'user',
     ownerUserId: ctx.from.id,
     addedByUserId: ctx.from.id,
@@ -381,27 +403,10 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
     url: candidate.url,
     normalizedUrl: candidate.normalizedUrl,
     sourceChatId: ctx.chat.id,
-    sourceMessageId: replyMsg?.message_id ?? ctx.msg.message_id,
+    sourceMessageId,
     mediaGroupId: ctx.msg.media_group_id ?? null,
     media,
   });
-
-  const users = await ctx.repos.settings.listUsers();
-  const botUsername = requireBotUsername(ctx);
-  const cardHtml = formatGiftCardHtml(gift, users, settings.default_currency);
-  const sent = await ctx.reply(cardHtml, {
-    parse_mode: 'HTML',
-    reply_markup: buildQuickSaveKeyboard(gift, botUsername),
-    reply_parameters: { message_id: ctx.msg.message_id },
-    link_preview_options: { is_disabled: true },
-  });
-
-  await ctx.repos.gifts.recordGiftMessage(
-    sent.chat.id,
-    sent.message_id,
-    gift.id,
-    'bot_card',
-  );
 
   if (ctx.msg.media_group_id !== undefined) {
     await ctx.repos.sessions.set<MediaGroupSessionLink>(
@@ -410,11 +415,14 @@ async function handleAddGift(ctx: BotContext, argsText: string): Promise<void> {
       PENDING_CAPTURE_TTL_SECONDS,
     );
   }
+
+  if (created) {
+    await confirmSavedGiftInChat(ctx, gift, ctx.msg.message_id);
+  }
 }
 
 async function saveOrCoalesceGroupGift(
   ctx: BotContext,
-  settings: GroupSettingsRow,
   candidate: ParsedGiftCandidate,
   media: ReadonlyArray<NewGiftMediaInput>,
   mediaGroupId: string | null,
@@ -448,31 +456,12 @@ async function saveOrCoalesceGroupGift(
     );
   }
 
-  const users = await ctx.repos.settings.listUsers();
-  const botUsername = requireBotUsername(ctx);
-
   if (created) {
-    const sent = await ctx.reply(
-      formatGiftCardHtml(gift, users, settings.default_currency),
-      {
-        parse_mode: 'HTML',
-        reply_markup: buildQuickSaveKeyboard(gift, botUsername),
-        reply_parameters: { message_id: ctx.msg.message_id },
-        link_preview_options: { is_disabled: true },
-      },
-    );
-    await ctx.repos.gifts.recordGiftMessage(
-      sent.chat.id,
-      sent.message_id,
-      gift.id,
-      'bot_card',
-    );
+    await confirmSavedGiftInChat(ctx, gift, ctx.msg.message_id);
     return;
   }
 
-  // Coalesced album item: update title/url/price if the earlier item lacked them,
-  // and refresh the existing bot card if present.
-  let latestGift = gift;
+  // Coalesced album item: update title/notes/url/price if the earlier item lacked them.
   const patch: {
     title?: string;
     notes?: string | null;
@@ -496,33 +485,7 @@ async function saveOrCoalesceGroupGift(
     patch.currency = candidate.currency;
   }
   if (Object.keys(patch).length > 0) {
-    const updated = await ctx.repos.gifts.updateGroupGift(gift.id, patch);
-    if (updated !== null) {
-      latestGift = updated;
-    }
-  }
-
-  const existingCard = await ctx.repos.gifts.findBotCardMessage(
-    latestGift.id,
-    ctx.chat.id,
-  );
-  if (existingCard !== null) {
-    try {
-      await ctx.api.editMessageText(
-        existingCard.chat_id,
-        existingCard.message_id,
-        formatGiftCardHtml(latestGift, users, settings.default_currency),
-        {
-          parse_mode: 'HTML',
-          reply_markup: buildQuickSaveKeyboard(latestGift, botUsername),
-          link_preview_options: { is_disabled: true },
-        },
-      );
-    } catch (err) {
-      if (!isMessageNotModifiedError(err)) {
-        throw err;
-      }
-    }
+    await ctx.repos.gifts.updateGroupGift(gift.id, patch);
   }
 }
 
@@ -611,27 +574,15 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
       );
     }
 
-    const [settings, users] = await Promise.all([
-      getActiveSettings(ctx),
-      ctx.repos.settings.listUsers(),
-    ]);
-    const botUsername = requireBotUsername(ctx);
-    const cardHtml = formatGiftCardHtml(gift, users, settings.default_currency);
-    const quickSaveKb = buildQuickSaveKeyboard(gift, botUsername);
-
-    await editMessageHtmlSafe(ctx, cardHtml, quickSaveKb);
-
-    const cardMsg = ctx.callbackQuery.message;
-    if (cardMsg !== undefined) {
-      await ctx.repos.gifts.recordGiftMessage(
-        ctx.chat.id,
-        cardMsg.message_id,
-        gift.id,
-        'bot_card',
-      );
+    if (promptMsgId !== undefined) {
+      await tryDeleteMessage(ctx.api, ctx.chat.id, promptMsgId);
     }
 
-    await ctx.answerCallbackQuery({ text: 'Gift saved!' });
+    await trySetReaction(ctx.api, ctx.chat.id, session.sourceMessageId, '🎉');
+
+    await ctx.answerCallbackQuery({
+      text: ownerChoice === 's' ? '✅ Saved to Shared!' : '✅ Saved to My List!',
+    });
   });
 
   bot.callbackQuery(/^cp:x:(\d+)$/, async (ctx) => {
@@ -665,113 +616,6 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
     }
 
     await ctx.answerCallbackQuery({ text: 'Dismissed' });
-  });
-
-  // -------------------------------------------------------------------------
-  // Quick-Save callbacks: c:p:<id>:<1..4>, c:o:<id>:u|s, c:ok:<id>, c:u:<id>
-  // -------------------------------------------------------------------------
-  bot.callbackQuery(/^c:p:(\d+):([1-4])$/, async (ctx) => {
-    const giftId = Number(ctx.match[1]);
-    const priority = Number(ctx.match[2]) as Priority;
-
-    const updated = await ctx.repos.gifts.updateGroupGift(giftId, { priority });
-    if (updated === null) {
-      await ctx.answerCallbackQuery({ text: 'Gift not found.', show_alert: true });
-      return;
-    }
-
-    const [settings, users] = await Promise.all([
-      getActiveSettings(ctx),
-      ctx.repos.settings.listUsers(),
-    ]);
-    const botUsername = requireBotUsername(ctx);
-    await editMessageHtmlSafe(
-      ctx,
-      formatGiftCardHtml(updated, users, settings.default_currency),
-      buildQuickSaveKeyboard(updated, botUsername),
-    );
-    await ctx.answerCallbackQuery({ text: `Priority set to ${formatPriority(priority)}` });
-  });
-
-  bot.callbackQuery(/^c:o:(\d+):(u|s)$/, async (ctx) => {
-    if (ctx.from === undefined) {
-      throw new Error('Missing sender on quick-save owner callback');
-    }
-
-    const giftId = Number(ctx.match[1]);
-    const ownerCode = ctx.match[2];
-    const patch =
-      ownerCode === 's'
-        ? { ownerType: 'shared' as const, ownerUserId: null }
-        : { ownerType: 'user' as const, ownerUserId: ctx.from.id };
-
-    const updated = await ctx.repos.gifts.updateGroupGift(giftId, patch);
-    if (updated === null) {
-      await ctx.answerCallbackQuery({ text: 'Gift not found.', show_alert: true });
-      return;
-    }
-
-    const [settings, users] = await Promise.all([
-      getActiveSettings(ctx),
-      ctx.repos.settings.listUsers(),
-    ]);
-    const botUsername = requireBotUsername(ctx);
-    await editMessageHtmlSafe(
-      ctx,
-      formatGiftCardHtml(updated, users, settings.default_currency),
-      buildQuickSaveKeyboard(updated, botUsername),
-    );
-    await ctx.answerCallbackQuery({
-      text: ownerCode === 's' ? 'Assigned to Shared' : 'Assigned to Mine',
-    });
-  });
-
-  bot.callbackQuery(/^c:ok:(\d+)$/, async (ctx) => {
-    const giftId = Number(ctx.match[1]);
-    const gift = await ctx.repos.gifts.getGroupGiftById(giftId);
-    if (gift === null) {
-      await ctx.answerCallbackQuery({ text: 'Gift not found.', show_alert: true });
-      return;
-    }
-
-    if (ctx.chat?.id === ctx.activeGroupId) {
-      const cardMsgId = ctx.callbackQuery.message?.message_id;
-      if (cardMsgId !== undefined) {
-        await tryDeleteMessage(ctx.api, ctx.activeGroupId, cardMsgId);
-      }
-      if (gift.source_message_id !== null) {
-        await trySetReaction(ctx.api, ctx.activeGroupId, gift.source_message_id, '🎉');
-      }
-      await ctx.answerCallbackQuery({ text: '✅ Saved!' });
-      return;
-    }
-
-    const [settings, users] = await Promise.all([
-      getActiveSettings(ctx),
-      ctx.repos.settings.listUsers(),
-    ]);
-    const botUsername = requireBotUsername(ctx);
-    await editMessageHtmlSafe(
-      ctx,
-      formatGiftCardHtml(gift, users, settings.default_currency),
-      buildGroupDetailKeyboard(gift, botUsername, false),
-    );
-    await ctx.answerCallbackQuery({ text: 'Saved!' });
-  });
-
-  bot.callbackQuery(/^c:u:(\d+)$/, async (ctx) => {
-    const giftId = Number(ctx.match[1]);
-    await ctx.repos.gifts.deleteGroupGift(giftId);
-    if (ctx.chat?.id === ctx.activeGroupId) {
-      const cardMsgId = ctx.callbackQuery.message?.message_id;
-      if (cardMsgId !== undefined) {
-        await tryDeleteMessage(ctx.api, ctx.activeGroupId, cardMsgId);
-      }
-      await ctx.answerCallbackQuery({ text: '🗑️ Gift removed.' });
-      return;
-    }
-    await editMessageHtmlSafe(ctx, '🗑️ Undone.');
-    await ctx.answerCallbackQuery({ text: 'Undone' });
   });
 
   // -------------------------------------------------------------------------
@@ -818,7 +662,6 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
         if (siblingCandidate !== null) {
           await saveOrCoalesceGroupGift(
             ctx,
-            settings,
             siblingCandidate,
             media,
             mediaGroupId,
@@ -838,18 +681,6 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
     if (isCommandMessage(ctx.msg)) {
       await next();
       return;
-    }
-
-    // Never swallow replies to an active ForceReply prompt
-    const replyToMsgId = ctx.msg.reply_to_message?.message_id;
-    if (replyToMsgId !== undefined) {
-      const activeEdit = await ctx.repos.sessions.get<ForceReplyEditSession>(
-        editSessionKey(ctx.chat.id, ctx.from.id),
-      );
-      if (activeEdit !== null && activeEdit.promptMessageId === replyToMsgId) {
-        await next();
-        return;
-      }
     }
 
     const settings = await getActiveSettings(ctx);
@@ -933,7 +764,7 @@ export function registerCaptureHandlers(bot: Bot<BotContext>): void {
 
     // Immediate auto-save when `#gift` tag is present or auto_capture_mode === 'auto'
     if (hasGiftTag || settings.auto_capture_mode === 'auto') {
-      await saveOrCoalesceGroupGift(ctx, settings, candidate, media, mediaGroupId);
+      await saveOrCoalesceGroupGift(ctx, candidate, media, mediaGroupId);
       return;
     }
 

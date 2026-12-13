@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
-const MIGRATIONS_DIR = new URL('../../migrations/', import.meta.url);
+const MIGRATIONS_DIR = fileURLToPath(new URL('../../migrations/', import.meta.url).href);
 
 function toSqlInputValue(value: unknown, index: number): SQLInputValue {
   if (value === undefined) {
@@ -201,10 +202,13 @@ export function createTestDb(): TestDbHandle {
     .filter((name) => name.endsWith('.sql'))
     .sort();
   if (migrationFiles.length === 0) {
-    throw new Error(`No .sql migration files found in ${MIGRATIONS_DIR.href}`);
+    throw new Error(`No .sql migration files found in ${MIGRATIONS_DIR}`);
   }
   for (const filename of migrationFiles) {
-    const migrationSql = readFileSync(new URL(filename, MIGRATIONS_DIR), 'utf8');
+    const migrationSql = readFileSync(
+      fileURLToPath(new URL(`../../migrations/${filename}`, import.meta.url).href),
+      'utf8',
+    );
     sqlite.exec(migrationSql);
   }
 

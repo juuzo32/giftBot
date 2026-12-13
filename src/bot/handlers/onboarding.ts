@@ -1,39 +1,8 @@
-import { GrammyError, InlineKeyboard } from 'grammy';
+import { InlineKeyboard } from 'grammy';
 import type { Bot } from 'grammy';
-import type {
-  AutoCaptureMode,
-  BotContext,
-  GroupSettingsRow,
-  ShopFilterState,
-} from '../../types.ts';
-import {
-  buildDmDetailKeyboard,
-  buildDmShopMessage,
-  encodeShopCallback,
-  escapeHtml,
-  formatDmGiftCardHtml,
-} from '../format.ts';
+import type { BotContext } from '../../types.ts';
+import { escapeHtml } from '../format.ts';
 import { replaceGroupPanel, tryDeleteMessage } from '../cleanup.ts';
-
-const SHOP_PAGE_SIZE = 5;
-
-const DEFAULT_SHOP_FILTER: ShopFilterState = {
-  owner: 'all',
-  priority: null,
-  sort: 'priority',
-  page: 1,
-};
-
-const VALID_CAPTURE_MODES: ReadonlySet<string> = new Set(['prompt', 'auto', 'off']);
-const VALID_CURRENCIES: ReadonlySet<string> = new Set(['MDL', 'EUR', 'USD', 'RON']);
-
-function isMessageNotModifiedError(err: unknown): boolean {
-  return (
-    err instanceof GrammyError &&
-    err.error_code === 400 &&
-    err.description.toLowerCase().includes('message is not modified')
-  );
-}
 
 function requireBotUsername(ctx: BotContext): string {
   const username = ctx.appConfig.botInfo.username;
@@ -51,72 +20,53 @@ function buildDisplayName(ctx: BotContext): string {
   return full.length > 0 ? full : ctx.from.username ?? String(ctx.from.id);
 }
 
-async function getActiveSettings(ctx: BotContext): Promise<GroupSettingsRow> {
-  const existing = await ctx.repos.settings.getGroupSettings();
-  if (existing !== null) {
-    return existing;
-  }
-  return ctx.repos.settings.ensureGroupSettings(
-    ctx.activeGroupId,
-    ctx.appConfig.defaultCurrency,
-  );
-}
-
-function buildSettingsMessage(settings: GroupSettingsRow): {
-  text: string;
-  reply_markup: InlineKeyboard;
-} {
-  const captureLabels: Readonly<Record<AutoCaptureMode, string>> = {
-    prompt: 'Prompt ("Save this gift?")',
-    auto: 'Auto-save immediately',
-    off: 'Off (manual /add or #gift only)',
-  };
-
-  const lines = [
-    '⚙️ <b>Gift Bot Settings</b>',
-    '',
-    `📥 <b>Auto-capture:</b> ${escapeHtml(captureLabels[settings.auto_capture_mode])}`,
-    `📷 <b>Photo prompts:</b> ${settings.photo_prompt === 1 ? 'On' : 'Off'}`,
-    `💱 <b>Default currency:</b> ${escapeHtml(settings.default_currency)}`,
-  ];
-
-  const kb = new InlineKeyboard()
-    .text(
-      settings.auto_capture_mode === 'prompt' ? '✓ Prompt' : 'Prompt',
-      'cfg:cap:prompt',
-    )
-    .text(
-      settings.auto_capture_mode === 'auto' ? '✓ Auto' : 'Auto',
-      'cfg:cap:auto',
-    )
-    .text(
-      settings.auto_capture_mode === 'off' ? '✓ Off' : 'Off',
-      'cfg:cap:off',
-    )
-    .row()
-    .text(
-      settings.photo_prompt === 1 ? '✓ 📷 Photos: On' : '📷 Photos: On',
-      'cfg:pho:1',
-    )
-    .text(
-      settings.photo_prompt === 0 ? '✓ 📷 Photos: Off' : '📷 Photos: Off',
-      'cfg:pho:0',
-    )
-    .row();
-
-  for (const cur of ['MDL', 'EUR', 'USD', 'RON'] as const) {
-    kb.text(
-      settings.default_currency === cur ? `✓ ${cur}` : cur,
-      `cfg:cur:${cur}`,
-    );
-  }
-
-  kb.row().text('✖️ Close', 'ui:close');
-
-  return { text: lines.join('\n'), reply_markup: kb };
+function buildGroupMiniAppUrl(botUsername: string, shortName: string): string {
+  return `https://t.me/${botUsername}/${shortName}`;
 }
 
 export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
+  bot.command('app', async (ctx) => {
+    const botUsername = requireBotUsername(ctx);
+
+    if (ctx.chat.type === 'private') {
+      const kb = new InlineKeyboard().webApp(
+        '🎁 Open Gift Gallery',
+        ctx.appConfig.miniAppUrl,
+      );
+      await ctx.reply(
+        '🛍️ <b>Secret Gift Gallery</b>\nOpen the Mini App to browse wishlists and secretly claim gifts.',
+        {
+          parse_mode: 'HTML',
+          reply_markup: kb,
+        },
+      );
+      return;
+    }
+
+    const kb = new InlineKeyboard()
+      .url(
+        '🎁 Open Gift Gallery',
+        buildGroupMiniAppUrl(botUsername, ctx.appConfig.miniAppShortName),
+      )
+      .text('✖️ Close', 'ui:close');
+
+    if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
+      await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
+    }
+
+    const sent = await ctx.reply(
+      '🎁 <b>Gift Gallery</b>\nOpen the Mini App to browse, filter, add, or edit gifts.',
+      {
+        parse_mode: 'HTML',
+        reply_markup: kb,
+      },
+    );
+
+    if (ctx.chat.id === ctx.activeGroupId) {
+      await replaceGroupPanel(ctx, sent.message_id);
+    }
+  });
+
   bot.command('start', async (ctx) => {
     if (ctx.from === undefined) {
       throw new Error('Missing sender on /start command');
@@ -134,36 +84,10 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       });
 
       const payload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
-      const settings = await getActiveSettings(ctx);
-
-      if (payload === 'shop') {
-        const [result, users] = await Promise.all([
-          ctx.repos.claims.listShoppableGifts(ctx.from.id, {
-            owner: DEFAULT_SHOP_FILTER.owner,
-            priority: DEFAULT_SHOP_FILTER.priority,
-            sort: DEFAULT_SHOP_FILTER.sort,
-            page: DEFAULT_SHOP_FILTER.page,
-            pageSize: SHOP_PAGE_SIZE,
-          }),
-          ctx.repos.settings.listUsers(),
-        ]);
-        const msg = buildDmShopMessage(
-          result,
-          DEFAULT_SHOP_FILTER,
-          users,
-          settings.default_currency,
-        );
-        await ctx.reply(msg.text, {
-          parse_mode: 'HTML',
-          reply_markup: msg.reply_markup,
-          link_preview_options: { is_disabled: true },
-        });
-        return;
-      }
 
       if (payload.startsWith('item_')) {
         const rawId = payload.slice('item_'.length);
-        if (!/^\d+$/.test(rawId)) {
+        if (!/^[1-9]\d*$/.test(rawId)) {
           await ctx.reply('❌ Invalid gift link.');
           return;
         }
@@ -173,29 +97,38 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
           return;
         }
 
-        const [gift, users] = await Promise.all([
-          ctx.repos.claims.getDmGiftById(ctx.from.id, giftId),
-          ctx.repos.settings.listUsers(),
-        ]);
-        if (gift === null) {
-          await ctx.reply(
-            '🔒 Gift not found, or it belongs to your own wishlist (secret actions are hidden so nothing gets spoiled).',
-          );
-          return;
-        }
-
-        const text = formatDmGiftCardHtml(
-          gift,
-          users,
-          ctx.from.id,
-          settings.default_currency,
+        const itemUrl = new URL(ctx.appConfig.miniAppUrl);
+        itemUrl.searchParams.set('gift', String(giftId));
+        const kb = new InlineKeyboard().webApp(
+          '🎁 Open Gift in Secret Shop',
+          itemUrl.toString(),
         );
-        const replyMarkup = buildDmDetailKeyboard(gift, ctx.from.id, false);
-        await ctx.reply(text, {
-          parse_mode: 'HTML',
-          reply_markup: replyMarkup,
-          link_preview_options: { is_disabled: true },
-        });
+        await ctx.reply(
+          '🔒 <b>Secret Shop</b>\nTap below to view and claim this gift privately.',
+          {
+            parse_mode: 'HTML',
+            reply_markup: kb,
+          },
+        );
+        return;
+      }
+
+      if (payload === 'shop' || payload === 'app') {
+        const shopUrl = new URL(ctx.appConfig.miniAppUrl);
+        if (payload === 'shop') {
+          shopUrl.searchParams.set('tab', 'shop');
+        }
+        const kb = new InlineKeyboard().webApp(
+          '🛍️ Open Secret Shop',
+          shopUrl.toString(),
+        );
+        await ctx.reply(
+          '🛍️ <b>Secret Gift Gallery</b>\nOpen the Mini App to browse partner and shared gifts privately.',
+          {
+            parse_mode: 'HTML',
+            reply_markup: kb,
+          },
+        );
         return;
       }
 
@@ -207,18 +140,14 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       const welcomeLines = [
         introLine,
         '',
-        'Use this private chat for secret shopping without spoiling surprises:',
-        '• /shop — Browse partner &amp; shared gifts, claim or mark purchased secretly',
-        '• /claimed — View gifts you claimed or bought, plus your private buyer notes',
-        '• /list — Browse wishlists',
-        '• /add — Add a gift directly',
+        'Tap the <b>🎁 Gift App</b> menu button below (or use /app) to open the Gift Gallery &amp; Secret Shop.',
         '',
-        'In your couple group, just drop a link, photo, forward, or <code>#gift</code> to save ideas.',
+        'In your couple group, just drop a link, photo, forward, or <code>/add</code> to save gift ideas without clutter.',
       ];
 
-      const kb = new InlineKeyboard().text(
-        '🛍️ Open Secret Shop',
-        encodeShopCallback(DEFAULT_SHOP_FILTER),
+      const kb = new InlineKeyboard().webApp(
+        '🎁 Open Gift Gallery',
+        ctx.appConfig.miniAppUrl,
       );
       await ctx.reply(welcomeLines.join('\n'), {
         parse_mode: 'HTML',
@@ -227,7 +156,7 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       return;
     }
 
-    // Group /start: show DM pairing status for both allowed partners
+    // Group /start: show DM pairing status + Mini App launcher
     const users = await ctx.repos.settings.listUsers();
     const statusLines = ctx.appConfig.allowedUserIds.map((allowedId) => {
       const user = users.find((u) => u.user_id === allowedId);
@@ -239,85 +168,31 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
     });
 
     const lines = [
-      '🎁 <b>Couple Gift Bot — Pairing Status</b>',
+      '🎁 <b>Couple Gift Bot</b>',
       '',
       ...statusLines,
       '',
-      'Each partner should tap the button below once so secret claiming works in private DM.',
+      'Open the Gift Gallery below, or start Private DM once so secret claiming works.',
     ];
 
     const kb = new InlineKeyboard()
+      .url(
+        '🎁 Open Gift Gallery',
+        buildGroupMiniAppUrl(botUsername, ctx.appConfig.miniAppShortName),
+      )
+      .row()
       .url('🔒 Start Private DM', `https://t.me/${botUsername}?start=pair`)
       .text('✖️ Close', 'ui:close');
+
     if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
       await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
     }
+
     const sent = await ctx.reply(lines.join('\n'), {
       parse_mode: 'HTML',
       reply_markup: kb,
     });
-    if (ctx.chat.id === ctx.activeGroupId) {
-      await replaceGroupPanel(ctx, sent.message_id);
-    }
-  });
 
-  bot.command('help', async (ctx) => {
-    if (ctx.chat.type === 'private') {
-      const dmHelp = [
-        '🎁 <b>Gift Bot Help (Private DM)</b>',
-        '',
-        '<b>Secret Shopping (DM-only):</b>',
-        '• /shop — Browse partner &amp; shared gifts and claim/purchase secretly',
-        '• /claimed — Your claimed &amp; purchased gifts and private notes',
-        '',
-        '<b>Wishlists &amp; Settings:</b>',
-        '• /list [mine|partner|shared] — Browse wishlists',
-        '• /add [text/url] [price] — Add a gift (or reply to a message/photo)',
-        '• /settings — Auto-capture, photo prompts, and default currency',
-        '• /cancel — Cancel an active edit prompt',
-      ];
-      await ctx.reply(dmHelp.join('\n'), { parse_mode: 'HTML' });
-      return;
-    }
-
-    const groupHelp = [
-      '🎁 <b>Gift Bot Help (Group)</b>',
-      '',
-      '<b>Commands:</b>',
-      '• /add [text/url] [price] — Add a gift (also works when replying to a message or photo)',
-      '• /list [mine|partner|shared] — Browse &amp; filter wishlists',
-      '• /settings — Configure auto-capture, photo prompts, and currency',
-      '• /start — Check private DM pairing status',
-      '• /cancel — Cancel an active edit prompt',
-      '',
-      '<b>Quick Shortcuts:</b>',
-      '• Share a link, photo, forwarded message, or add <code>#gift</code>',
-      '• Reply to any bot gift card with <code>/p1</code>–<code>/p4</code> or <code>/price 450 MDL</code>',
-      '',
-      '🔒 Secret claiming (/shop, /claimed) works only in private DM so surprises stay hidden.',
-    ];
-    if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
-      await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
-    }
-    const sent = await ctx.reply(groupHelp.join('\n'), {
-      parse_mode: 'HTML',
-      reply_markup: new InlineKeyboard().text('✖️ Close', 'ui:close'),
-    });
-    if (ctx.chat.id === ctx.activeGroupId) {
-      await replaceGroupPanel(ctx, sent.message_id);
-    }
-  });
-
-  bot.command('settings', async (ctx) => {
-    const settings = await getActiveSettings(ctx);
-    const msg = buildSettingsMessage(settings);
-    if (ctx.chat.id === ctx.activeGroupId && ctx.msg !== undefined) {
-      await tryDeleteMessage(ctx.api, ctx.chat.id, ctx.msg.message_id);
-    }
-    const sent = await ctx.reply(msg.text, {
-      parse_mode: 'HTML',
-      reply_markup: msg.reply_markup,
-    });
     if (ctx.chat.id === ctx.activeGroupId) {
       await replaceGroupPanel(ctx, sent.message_id);
     }
@@ -336,53 +211,5 @@ export function registerOnboardingHandlers(bot: Bot<BotContext>): void {
       }
     }
     await ctx.answerCallbackQuery();
-  });
-
-  bot.callbackQuery(/^cfg:(cap|pho|cur):(.+)$/, async (ctx) => {
-    const kind = ctx.match[1];
-    const value = ctx.match[2];
-
-    let updated: GroupSettingsRow;
-    if (kind === 'cap') {
-      if (!VALID_CAPTURE_MODES.has(value)) {
-        await ctx.answerCallbackQuery({ text: 'Invalid capture mode.', show_alert: true });
-        return;
-      }
-      updated = await ctx.repos.settings.updateGroupSettings({
-        autoCaptureMode: value as AutoCaptureMode,
-      });
-    } else if (kind === 'pho') {
-      if (value !== '0' && value !== '1') {
-        await ctx.answerCallbackQuery({ text: 'Invalid photo prompt value.', show_alert: true });
-        return;
-      }
-      updated = await ctx.repos.settings.updateGroupSettings({
-        photoPrompt: value === '1' ? 1 : 0,
-      });
-    } else if (kind === 'cur') {
-      if (!VALID_CURRENCIES.has(value)) {
-        await ctx.answerCallbackQuery({ text: 'Unsupported currency.', show_alert: true });
-        return;
-      }
-      updated = await ctx.repos.settings.updateGroupSettings({
-        defaultCurrency: value,
-      });
-    } else {
-      await ctx.answerCallbackQuery({ text: 'Unknown setting.', show_alert: true });
-      return;
-    }
-
-    const msg = buildSettingsMessage(updated);
-    try {
-      await ctx.editMessageText(msg.text, {
-        parse_mode: 'HTML',
-        reply_markup: msg.reply_markup,
-      });
-    } catch (err) {
-      if (!isMessageNotModifiedError(err)) {
-        throw err;
-      }
-    }
-    await ctx.answerCallbackQuery({ text: 'Settings updated' });
   });
 }

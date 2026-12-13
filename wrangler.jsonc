@@ -3,6 +3,12 @@
   "name": "giftbot",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist/app",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/webhook", "/health"]
+  },
   "d1_databases": [
     {
       "binding": "DB",
@@ -16,6 +22,8 @@
   },
   "vars": {
     "DEFAULT_CURRENCY": "MDL",
-    "DEFAULT_TIMEZONE": "Europe/Chisinau"
+    "DEFAULT_TIMEZONE": "Europe/Chisinau",
+    "MINI_APP_URL": "https://giftbot.orarul-lectiilor-bot.workers.dev/app",
+    "MINI_APP_SHORT_NAME": "app"
   }
 }

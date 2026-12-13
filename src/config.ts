@@ -3,10 +3,13 @@ import type { AppConfig, Env } from './types.ts';
 
 const DEFAULT_CURRENCY_FALLBACK = 'MDL';
 const DEFAULT_TIMEZONE_FALLBACK = 'Europe/Chisinau';
+const DEFAULT_MINI_APP_URL_FALLBACK = 'https://giftbot.orarul-lectiilor-bot.workers.dev/app';
+const DEFAULT_MINI_APP_SHORT_NAME_FALLBACK = 'app';
 const WEBHOOK_SECRET_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 const TELEGRAM_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
 const ISO_CURRENCY_PATTERN = /^[A-Z]{3}$/;
 const INTEGER_PATTERN = /^-?\d+$/;
+const MINI_APP_SHORT_NAME_PATTERN = /^[A-Za-z0-9_]{3,30}$/;
 
 function requireNonEmptyString(value: unknown, name: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
@@ -161,6 +164,42 @@ function parseDefaultTimezone(raw: unknown): string {
   return tz;
 }
 
+function parseMiniAppUrl(raw: unknown): string {
+  if (raw === undefined || (typeof raw === 'string' && raw.trim().length === 0)) {
+    return DEFAULT_MINI_APP_URL_FALLBACK;
+  }
+  if (typeof raw !== 'string') {
+    throw new Error('MINI_APP_URL must be an https:// URL string');
+  }
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch (err) {
+    throw new Error(`MINI_APP_URL is not a valid URL: "${trimmed}"`, { cause: err });
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`MINI_APP_URL must use https:// (got "${parsed.protocol}")`);
+  }
+  return parsed.toString();
+}
+
+function parseMiniAppShortName(raw: unknown): string {
+  if (raw === undefined || (typeof raw === 'string' && raw.trim().length === 0)) {
+    return DEFAULT_MINI_APP_SHORT_NAME_FALLBACK;
+  }
+  if (typeof raw !== 'string') {
+    throw new Error('MINI_APP_SHORT_NAME must be a string');
+  }
+  const trimmed = raw.trim();
+  if (!MINI_APP_SHORT_NAME_PATTERN.test(trimmed)) {
+    throw new Error(
+      `MINI_APP_SHORT_NAME must be 3-30 characters matching [A-Za-z0-9_], got: "${trimmed}"`,
+    );
+  }
+  return trimmed;
+}
+
 /**
  * Validates and parses all Cloudflare Worker environment bindings on boot.
  * Fails fast with descriptive errors on any missing or malformed configuration.
@@ -188,6 +227,8 @@ export function parseConfig(env: Env): AppConfig {
   const botInfo = parseBotInfo(env.BOT_INFO_JSON);
   const defaultCurrency = parseDefaultCurrency(env.DEFAULT_CURRENCY);
   const defaultTimezone = parseDefaultTimezone(env.DEFAULT_TIMEZONE);
+  const miniAppUrl = parseMiniAppUrl(env.MINI_APP_URL);
+  const miniAppShortName = parseMiniAppShortName(env.MINI_APP_SHORT_NAME);
 
   return {
     telegramBotToken,
@@ -197,5 +238,7 @@ export function parseConfig(env: Env): AppConfig {
     botInfo,
     defaultCurrency,
     defaultTimezone,
+    miniAppUrl,
+    miniAppShortName,
   };
 }

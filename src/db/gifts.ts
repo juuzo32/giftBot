@@ -545,6 +545,20 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
     return attachMediaInternal(giftId, media);
   }
 
+  async function getMediaById(mediaId: number): Promise<GiftMediaRow | null> {
+    assertSafeInteger(mediaId, 'mediaId');
+
+    return db
+      .prepare(
+        `SELECT gm.id, gm.gift_id, gm.file_id, gm.file_unique_id, gm.media_type, gm.position
+         FROM gift_media gm
+         INNER JOIN gifts g ON g.id = gm.gift_id
+         WHERE gm.id = ? AND g.visibility = 'group'`,
+      )
+      .bind(mediaId)
+      .first<GiftMediaRow>();
+  }
+
   async function findGiftIdByMessage(chatId: number, messageId: number): Promise<number | null> {
     assertSafeInteger(chatId, 'chatId');
     assertSafeInteger(messageId, 'messageId');
@@ -592,6 +606,7 @@ export function createGiftsRepository(db: D1Database): GiftsRepository {
     updateGroupGift,
     deleteGroupGift,
     attachMedia,
+    getMediaById,
     recordGiftMessage,
     findGiftIdByMessage,
     findBotCardMessage,

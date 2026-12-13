@@ -4,21 +4,15 @@ const WEBHOOK_SECRET_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 const TELEGRAM_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
 
 const GROUP_COMMANDS = [
+  { command: 'app', description: 'Open the visual Gift Gallery Mini App' },
   { command: 'add', description: 'Add a gift (or reply to a message/photo)' },
-  { command: 'list', description: 'Browse and filter the couple gift list' },
-  { command: 'settings', description: 'Configure capture mode and currency' },
-  { command: 'help', description: 'Show commands and quick tips' },
-  { command: 'start', description: 'Initialize the bot in this group' },
+  { command: 'start', description: 'Check pairing status & open Gift Gallery' },
 ];
 
 const PRIVATE_COMMANDS = [
-  { command: 'shop', description: 'Browse & secretly claim partner/shared gifts' },
-  { command: 'claimed', description: 'View gifts you claimed or purchased' },
-  { command: 'list', description: 'Browse the shared gift list' },
+  { command: 'app', description: 'Open Secret Shop & Gift Gallery Mini App' },
   { command: 'add', description: 'Add a gift to the wishlist' },
-  { command: 'settings', description: 'View or edit couple settings' },
-  { command: 'help', description: 'Show commands and quick tips' },
-  { command: 'start', description: 'Start private DM with the bot' },
+  { command: 'start', description: 'Connect private DM & open Gift Gallery' },
 ];
 
 function requireEnv(name) {
@@ -85,7 +79,11 @@ async function main() {
     );
   }
 
-  console.log('1/4 Fetching bot identity via getMe...');
+  const miniAppUrl = process.env.MINI_APP_URL?.trim()
+    ? validateWebhookUrl(process.env.MINI_APP_URL.trim())
+    : new URL('/app', webhookUrl).toString();
+
+  console.log('1/5 Fetching bot identity via getMe...');
   const botInfo = await callTelegramApi(botToken, 'getMe');
   const compactBotInfoJson = JSON.stringify(botInfo);
 
@@ -95,7 +93,7 @@ async function main() {
   console.log(compactBotInfoJson);
   console.log('');
 
-  console.log(`2/4 Registering webhook at ${webhookUrl}...`);
+  console.log(`2/5 Registering webhook at ${webhookUrl}...`);
   await callTelegramApi(botToken, 'setWebhook', {
     url: webhookUrl,
     secret_token: webhookSecretToken,
@@ -103,22 +101,32 @@ async function main() {
   });
   console.log('    Webhook registered with secret_token and allowed_updates.');
 
-  console.log('3/4 Setting group chat commands (all_group_chats)...');
+  console.log('3/5 Setting group chat commands (all_group_chats)...');
   await callTelegramApi(botToken, 'setMyCommands', {
     scope: { type: 'all_group_chats' },
     commands: GROUP_COMMANDS,
   });
   console.log(`    Registered ${GROUP_COMMANDS.length} group commands.`);
 
-  console.log('4/4 Setting private DM commands (all_private_chats)...');
+  console.log('4/5 Setting private DM commands (all_private_chats)...');
   await callTelegramApi(botToken, 'setMyCommands', {
     scope: { type: 'all_private_chats' },
     commands: PRIVATE_COMMANDS,
   });
   console.log(`    Registered ${PRIVATE_COMMANDS.length} private DM commands.`);
 
+  console.log(`5/5 Setting default DM Menu Button (${miniAppUrl})...`);
+  await callTelegramApi(botToken, 'setChatMenuButton', {
+    menu_button: {
+      type: 'web_app',
+      text: '🎁 Gift App',
+      web_app: { url: miniAppUrl },
+    },
+  });
+  console.log('    Default DM Menu Button configured.');
+
   console.log('');
-  console.log('Done! Telegram webhook and command menus are configured.');
+  console.log('Done! Telegram webhook, command menus, and Mini App menu button are configured.');
 }
 
 main().catch((err) => {

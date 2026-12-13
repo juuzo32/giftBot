@@ -4,9 +4,7 @@ import {
   createAccessControlMiddleware,
   createDependenciesMiddleware,
 } from './middleware.ts';
-import { registerSecretHandlers } from './handlers/secret.ts';
 import { registerOnboardingHandlers } from './handlers/onboarding.ts';
-import { registerBrowseHandlers } from './handlers/browse.ts';
 import { registerCaptureHandlers } from './handlers/capture.ts';
 
 /**
@@ -23,10 +21,8 @@ export function createBot(config: AppConfig, repos: Repositories): Bot<BotContex
   bot.use(createDependenciesMiddleware(config, repos));
   bot.use(createAccessControlMiddleware());
 
-  // Handler order: secret DM/guardrails -> onboarding -> browse/edit -> auto-capture.
-  registerSecretHandlers(bot);
+  // Handler order: onboarding/launcher -> capture inbox.
   registerOnboardingHandlers(bot);
-  registerBrowseHandlers(bot);
   registerCaptureHandlers(bot);
 
   // Fail loudly on unhandled errors rather than swallowing them silently.
