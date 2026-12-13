@@ -12,7 +12,7 @@ A private, 2-user Telegram gift-list bot built with **TypeScript + grammY** and 
 
 ## Planned Direction: Mini-App-First (Next)
 
-- **Chat = Capture Inbox + 1-Button Launchers**: Send a gift name, URL, photo/album, forward, or `/add` in chat (the bot saves it, deletes its prompt, and reacts `🎉`); slash commands (`/app`, `/list`, `/shop`, `/claimed`) become clean 1-button launchers that open the Mini App directly to the matching tab.
+- **Chat = Capture Inbox + `/app` Launcher**: Send a gift name, URL, photo/album, forward, or `/add` in chat (the bot saves it, deletes its prompt, and reacts `🎉`). `/list`, `/shop`, and `/claimed` are removed in favor of a single `/app` button in the group (plus `/start` for onboarding) and the persistent DM Menu Button.
 - **Mini App (Preact + Vite on Workers Static Assets) = All Main Features**: Visual 2-column gallery with Telegram photo thumbnails, priority/budget/tag/search/sort filters, an in-app `+ Add Gift` modal, detail bottom sheet with 1-tap priority/edit/delete, server-enforced DM Secret Shop & Claimed tracker, Secret Surprise Ideas, Key Dates & reminders, Partner Prefs/Sizing, Gifted History, Random Picker, and Settings.
 - **Security & Cost**: Same $0/month Worker + D1, cryptographic HMAC-SHA256 `initData` authentication, server-side `chat_type` spoiler isolation, and signed `/api/media/:id` photo proxy (zero R2/blob storage).
 
