@@ -27,7 +27,7 @@
   "vars": {
     "DEFAULT_CURRENCY": "MDL",
     "DEFAULT_TIMEZONE": "Europe/Chisinau",
-    "MINI_APP_URL": "https://giftbot.orarul-lectiilor-bot.workers.dev/app",
+    "MINI_APP_URL": "https://giftbot.juuzo32.workers.dev/app",
     "MINI_APP_SHORT_NAME": "app"
   }
 }
